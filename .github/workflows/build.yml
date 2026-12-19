@@ -15,14 +15,24 @@ jobs:
         run: |
           xcodebuild -version
           python3 --version
+          which python3
           sw_vers
 
-      - name: 安装 Pillow
-        run: pip3 install --quiet pillow
+      - name: 安装 Pillow（brew python 不受 PEP668 限制）
+        run: |
+          set -x
+          brew install python@3.12 || true
+          PY=/opt/homebrew/bin/python3.12
+          if [ ! -x "$PY" ]; then PY=$(which python3); fi
+          echo "PYTHON=$PY" >> $GITHUB_ENV
+          "$PY" -m pip install --quiet --upgrade pip || true
+          "$PY" -m pip install --quiet pillow 2>&1 | tail -5 || \
+            "$PY" -m pip install --quiet --break-system-packages pillow
+          "$PY" -c "import PIL; print('PIL', PIL.__version__)"
 
       - name: 生成图标
         run: |
-          python3 tools/gen_icon_ci.py
+          $PYTHON tools/gen_icon_ci.py
           ls -la JiboCleaner/Assets.xcassets/AppIcon.appiconset/
 
       - name: 构建
@@ -55,13 +65,13 @@ jobs:
       - name: 打 ipa
         run: |
           APP="${{ steps.find.outputs.app }}"
-          python3 tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
+          $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
           cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
           ls -la *.ipa *.tipa
 
       - name: 校验包结构
         run: |
-          python3 - <<'PY'
+          $PYTHON - <<'PY'
           import zipfile, plistlib
           z = zipfile.ZipFile("JiboCleaner_1.0.0.ipa")
           names = z.namelist()
