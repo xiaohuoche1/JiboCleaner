@@ -17,15 +17,15 @@ jobs:
           python3 --version
           sw_vers
 
-      - name: 安装 Pillow
+      - name: 准备 Python venv + Pillow
         run: |
           set -euo pipefail
           brew install python@3.12
-          PY=/opt/homebrew/bin/python3.12
-          echo "PYTHON=$PY" >> $GITHUB_ENV
-          "$PY" -m pip install --break-system-packages --quiet --upgrade pip
-          "$PY" -m pip install --break-system-packages --quiet pillow
-          "$PY" -c "import PIL; print('PIL', PIL.__version__)"
+          /opt/homebrew/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --upgrade pip setuptools wheel
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet pillow
+          "$RUNNER_TEMP/venv/bin/python" -c "import PIL; print('PIL', PIL.__version__)"
+          echo "PYTHON=$RUNNER_TEMP/venv/bin/python" >> $GITHUB_ENV
 
       - name: 生成图标
         run: |
