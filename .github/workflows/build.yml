@@ -23,6 +23,15 @@ jobs:
       - name: 生成图标
         run: $PYTHON tools/gen_icon_ci.py
 
+      - name: iOS 15 源码兼容修正
+        run: |
+          set -euo pipefail
+          # fontWeight 作用在容器 View 上是 iOS 16 API；移除后仍保留基础字体大小
+          sed -i '' '/\.fontWeight(/d' JiboCleaner/ContentView.swift JiboCleaner/DetailViews.swift
+          # 在 Data 扩展内显式使用全局 max，避免被实例方法遮蔽
+          sed -i '' 's/let cap = max(/let cap = Swift.max(/g' JiboCleaner/Parsers.swift
+          grep -R -n -E 'fontWeight|let cap = max\(' JiboCleaner || true
+
       - name: 构建
         run: |
           set +e
@@ -36,7 +45,7 @@ jobs:
           echo "----- 编译错误 -----"
           grep -n "error:" /tmp/xcb.log | head -40
           echo "----- 错误上下文 -----"
-          grep -n -A3 -B3 "error:" /tmp/xcb.log | head -80
+          grep -n -A3 -B3 "error:" /tmp/xcb.log | head -100
           echo "----- 最后 50 行 -----"
           tail -50 /tmp/xcb.log
           exit $rc
@@ -44,7 +53,9 @@ jobs:
       - name: 定位 app
         id: find
         run: |
+          set -euo pipefail
           APP=$(find build -name "JiboCleaner.app" -type d | head -1)
+          test -n "$APP"
           echo "app=$APP" >> $GITHUB_OUTPUT
           ls -la "$APP"
 
@@ -63,6 +74,26 @@ jobs:
           APP="${{ steps.find.outputs.app }}"
           $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
           cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
+          ls -lh JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa
+
+      - name: 校验包结构
+        run: |
+          set -euo pipefail
+          $PYTHON - <<'PY'
+          import zipfile, plistlib
+          with zipfile.ZipFile("JiboCleaner_1.0.0.ipa") as z:
+              names = z.namelist()
+              plist_name = next(n for n in names if n.endswith("Payload/JiboCleaner.app/Info.plist"))
+              pl = plistlib.loads(z.read(plist_name))
+              exe = pl["CFBundleExecutable"]
+              assert "Payload/JiboCleaner.app/" + exe in names
+              icons = [n for n in names if n.endswith(".png")]
+              assert icons
+              print("BundleId", pl["CFBundleIdentifier"])
+              print("Version", pl["CFBundleShortVersionString"])
+              print("PNG 数量", len(icons))
+              print("结构 OK")
+          PY
 
       - name: 上传
         uses: actions/upload-artifact@v4
@@ -72,3 +103,4 @@ jobs:
             *.ipa
             *.tipa
           retention-days: 60
+          if-no-files-found: error
