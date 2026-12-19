@@ -21,7 +21,9 @@ final class Scanner {
                 groups.append(ItemGroup(kind: kind, key: key, title: list.first?.displayName ?? key, items: list.sorted { $0.mtime > $1.mtime }))
             }
         }
-        r.groups = groups.sorted { $0.totalSize > $1.totalSize }; progress(ScanProgress(phase: "完成", scanned: found.count, currentPath: "", foundBytes: r.totalSize)); return r
+        r.groups = groups.sorted { $0.totalSize > $1.totalSize }
+        progress(ScanProgress(phase: "完成", scanned: found.count, currentPath: "", foundBytes: r.totalSize))
+        return r
     }
 
     private func walk(root: String, depth: Int, config: ScanConfig, seen: inout Set<String>, found: inout [ScanItem], progress: (ScanProgress) -> Void) {
@@ -32,18 +34,62 @@ final class Scanner {
             if let a = try? fm.attributesOfItem(atPath: path), a[.type] as? FileAttributeType == .typeSymbolicLink { continue }
             var isDir: ObjCBool = false; guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
+                guard Self.shouldDescend(path) else { continue }
                 if Self.cacheDirNames.contains(name), Self.isSafeCachePath(path), let item = makeCacheItem(path: path, name: name), config.kinds.contains(item.kind) { found.append(item); continue }
                 walk(root: path, depth: depth + 1, config: config, seen: &seen, found: &found, progress: progress)
             } else if let item = classify(path: path, name: name), config.kinds.contains(item.kind), item.size >= config.minSize {
-                found.append(item); if found.count % 100 == 0 { progress(ScanProgress(phase: "扫描用户文件", scanned: found.count, currentPath: path, foundBytes: found.reduce(0) { $0 + $1.size })) }
+                found.append(item)
+                if found.count % 100 == 0 { progress(ScanProgress(phase: "扫描用户文件", scanned: found.count, currentPath: path, foundBytes: found.reduce(0) { $0 + $1.size })) }
             }
         }
+    }
+
+    // 只进入用户下载/文稿、App 数据容器中的 Documents/Caches/Logs/tmp。
+    // 不向 /System、/usr、/Applications、/var/jb 插件目录或 App 安装包目录遍历。
+    private static func shouldDescend(_ path: String) -> Bool {
+        let p = canonicalMobilePath(path)
+        guard p == "/var/mobile" || p.hasPrefix("/var/mobile/") else { return false }
+        let parts = p.dropFirst("/var/mobile/".count).split(separator: "/").map { $0.lowercased() }
+        if parts.isEmpty { return true }
+        if parts.count == 1 { return ["downloads", "documents", "media", "library", "containers", "tmp"].contains(parts[0]) }
+        switch parts[0] {
+        case "downloads", "documents", "tmp": return true
+        case "media": return parts.count == 2 ? ["downloads", "documents"].contains(parts[1]) : ["downloads", "documents"].contains(parts[1])
+        case "library":
+            if parts.count == 2 { return ["caches", "logs", "tmp", "mobile documents"].contains(parts[1]) }
+            if parts[1] == "mobile documents" { return true }
+            if ["caches", "logs", "tmp"].contains(parts[1]) { return true }
+            return false
+        case "containers":
+            if parts.count == 2 { return ["data", "shared"].contains(parts[1]) }
+            if parts.count == 3 { return parts[1] == "data" ? parts[2] == "application" : (parts[1] == "shared" && parts[2] == "appgroup") }
+            if parts.count == 4 { return parts[1] == "data" && parts[2] == "application" || parts[1] == "shared" && parts[2] == "appgroup" }
+            if parts.count == 5 {
+                if parts[1] == "data" && parts[2] == "application" { return ["documents", "library", "tmp"].contains(parts[4]) }
+                if parts[1] == "shared" && parts[2] == "appgroup" { return ["documents", "library"].contains(parts[4]) }
+            }
+            if parts.count >= 6 {
+                let scope = parts[1] == "data" && parts[2] == "application" || parts[1] == "shared" && parts[2] == "appgroup"
+                if !scope { return false }
+                if parts[4] == "documents" || parts[4] == "tmp" { return true }
+                if parts[4] == "library" { return ["caches", "logs", "tmp"].contains(parts[5]) }
+            }
+            return false
+        default: return false
+        }
+    }
+
+    private static func canonicalMobilePath(_ path: String) -> String {
+        var p = path.lowercased().replacingOccurrences(of: "//", with: "/")
+        if p.hasPrefix("/private/var/mobile") { p = String(p.dropFirst("/private".count)) }
+        if p.hasPrefix("/var/jb/var/mobile") { p = String(p.dropFirst("/var/jb".count)) }
+        return p
     }
 
     private func classify(path: String, name: String) -> ScanItem? {
         guard let a = try? fm.attributesOfItem(atPath: path) else { return nil }
         let size = (a[.size] as? NSNumber)?.int64Value ?? 0; let date = (a[.modificationDate] as? Date) ?? Date(); let low = name.lowercased(); let ext = (low as NSString).pathExtension
-        // 安装包只允许出现在用户下载/文稿区域，不显示已安装系统包。
+        // 只列用户目录里的 IPA/TIPA/DEB；系统安装文件不进入结果。
         if (low.hasSuffix(".ipa") || low.hasSuffix(".tipa")) && Self.isSafePackagePath(path) {
             var bid: String?, ver: String?; if let x = IPAParser.parse(URL(fileURLWithPath: path)) { bid = x.bundleId; ver = x.version }
             return ScanItem(path: path, size: size, kind: .ipa, mtime: date, groupKey: "\(bid ?? path)@\(ver ?? "?")", displayName: bid ?? (name as NSString).deletingPathExtension, subtitle: "v\(ver ?? "?")")
@@ -62,24 +108,20 @@ final class Scanner {
 
     private func makeCacheItem(path: String, name: String) -> ScanItem? {
         guard Self.isSafeCachePath(path), let size = dirSize(path), size > 0, let a = try? fm.attributesOfItem(atPath: path) else { return nil }
-        let date = (a[.modificationDate] as? Date) ?? Date(); let system = path.lowercased().contains("/var/mobile/library/")
-        return ScanItem(path: path, size: size, kind: system ? .sysCache : .appCache, mtime: date, displayName: name, subtitle: system ? "用户系统缓存" : "App 缓存")
+        let date = (a[.modificationDate] as? Date) ?? Date(); let mobileLibrary = Self.canonicalMobilePath(path).hasPrefix("/var/mobile/library/")
+        return ScanItem(path: path, size: size, kind: mobileLibrary ? .sysCache : .appCache, mtime: date, displayName: name, subtitle: mobileLibrary ? "用户缓存" : "App 缓存")
     }
 
-    // 明确白名单：用户下载/文稿和 App 自己的 Caches、Logs、tmp。
     private static func isSafePackagePath(_ path: String) -> Bool {
-        let p = path.lowercased().replacingOccurrences(of: "//", with: "/")
-        guard p.hasPrefix("/var/mobile/") || p.hasPrefix("/private/var/mobile/") else { return false }
-        return p.contains("/downloads/") || p.contains("/documents/") || p.contains("/media/")
+        let p = canonicalMobilePath(path)
+        return p.contains("/downloads/") || p.contains("/documents/") || p.contains("/media/downloads/")
     }
     private static func isSafeCachePath(_ path: String) -> Bool {
-        let p = path.lowercased().replacingOccurrences(of: "//", with: "/")
-        return p.hasPrefix("/var/mobile/library/caches") || p.hasPrefix("/var/mobile/library/logs") || p.hasPrefix("/var/mobile/tmp") || p.hasPrefix("/var/tmp") || p.contains("/containers/data/application/") && (p.contains("/library/caches") || p.contains("/library/logs") || p.contains("/tmp")) || p.contains("/containers/shared/appgroup/") && p.contains("/library/caches")
+        let p = canonicalMobilePath(path)
+        return p.hasPrefix("/var/mobile/library/caches/") || p.hasPrefix("/var/mobile/library/logs/") || p.hasPrefix("/var/mobile/tmp/") || p.hasPrefix("/var/tmp/") || p.contains("/containers/data/application/") && (p.contains("/library/caches/") || p.contains("/library/logs/") || p.contains("/tmp/")) || p.contains("/containers/shared/appgroup/") && p.contains("/library/caches/")
     }
-    private static func isSafeGarbagePath(_ path: String) -> Bool {
-        isSafeCachePath(path) || isSafePackagePath(path)
-    }
-    static func isDeletionProtected(_ path: String) -> Bool { !isSafeGarbagePath(path) && !isSafePackagePath(path) }
+    private static func isSafeGarbagePath(_ path: String) -> Bool { isSafeCachePath(path) || isSafePackagePath(path) }
+    static func isDeletionProtected(_ path: String) -> Bool { !isSafeGarbagePath(path) }
 
     private func dirSize(_ path: String) -> Int64? {
         guard let e = fm.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles], errorHandler: nil) else { return nil }
