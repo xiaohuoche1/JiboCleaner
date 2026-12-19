@@ -66,49 +66,67 @@ jobs:
           /usr/bin/codesign --force --deep --sign - --entitlements "$ENT" --timestamp=none "$APP"
           /usr/bin/codesign --verify --deep --strict "$APP" && echo "verify OK"
 
-      - name: 打 ipa
+      - name: 打 ipa 与 rootless deb
         run: |
           set -euo pipefail
           APP="${{ steps.find.outputs.app }}"
           $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
           cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
-          ls -lh JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa
+          $PYTHON tools/package_deb.py "$APP" "JiboCleaner_1.0.0_rootless.deb"
+          ls -lh JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa JiboCleaner_1.0.0_rootless.deb
 
-      - name: 校验包结构
+      - name: 校验 IPA 与 DEB
         run: |
           set -euo pipefail
           $PYTHON - <<'PY'
-          import zipfile, plistlib
+          import io, lzma, plistlib, tarfile, zipfile
+          from pathlib import Path
           with zipfile.ZipFile("JiboCleaner_1.0.0.ipa") as z:
               names = z.namelist()
-              plist_name = next(n for n in names if n.endswith("Payload/JiboCleaner.app/Info.plist"))
-              pl = plistlib.loads(z.read(plist_name))
-              exe = pl["CFBundleExecutable"]
-              assert "Payload/JiboCleaner.app/" + exe in names
-              icons = [n for n in names if n.endswith(".png")]
-              assert icons
-              print("BundleId", pl["CFBundleIdentifier"])
-              print("Version", pl["CFBundleShortVersionString"])
-              print("PNG 数量", len(icons))
-              print("结构 OK")
+              pn = next(n for n in names if n.endswith("Payload/JiboCleaner.app/Info.plist"))
+              pl = plistlib.loads(z.read(pn))
+              assert pl["CFBundleIdentifier"] == "com.zaka.jibocleaner"
+              assert pl["CFBundleExecutable"]
+              assert any(n.endswith(".png") for n in names)
+              print("IPA OK", pl["CFBundleShortVersionString"], "members", len(names))
+          b = Path("JiboCleaner_1.0.0_rootless.deb").read_bytes()
+          assert b.startswith(b"!<arch>\\n")
+          p, members = 8, {}
+          while p < len(b):
+              h = b[p:p+60]
+              name = h[:16].decode().strip().rstrip("/")
+              size = int(h[48:58])
+              members[name] = b[p+60:p+60+size]
+              p += 60 + size + (size % 2)
+          assert set(members) == {"debian-binary", "control.tar.xz", "data.tar.xz"}
+          assert members["debian-binary"] == b"2.0\\n"
+          with tarfile.open(fileobj=io.BytesIO(lzma.decompress(members["control.tar.xz"]))) as tf:
+              control = tf.extractfile("./control").read().decode()
+              assert "Architecture: iphoneos-arm64" in control
+              assert tf.getmember("./postinst").mode & 0o111
+          with tarfile.open(fileobj=io.BytesIO(lzma.decompress(members["data.tar.xz"]))) as tf:
+              assert "./var/jb/Applications/JiboCleaner.app/Info.plist" in tf.getnames()
+              assert any(n.endswith("/JiboCleaner") for n in tf.getnames())
+          print("rootless DEB OK", len(b), "bytes")
           PY
 
       - name: 上传构建 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JiboCleaner-ipa
+          name: JiboCleaner-1.0.0-tipa-deb
           path: |
             *.ipa
             *.tipa
+            *.deb
           retention-days: 60
           if-no-files-found: error
 
-      - name: 推送 IPA 交付分支
+      - name: 推送安装包交付分支
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -C delivery-ipa
-          git add -f JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa
-          git commit -m "delivery: JiboCleaner 1.0.0 IPA" || true
+          git add -f JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa JiboCleaner_1.0.0_rootless.deb
+          git commit -m "delivery: JiboCleaner 1.0.0 TIPA and rootless DEB" || true
           git push origin HEAD:delivery-ipa --force
