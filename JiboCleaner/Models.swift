@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 分类
 
-enum ItemKind: String, CaseIterable, Identifiable {
+enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     case ipa      = "IPA 安装包"
     case deb      = "DEB 插件包"
     case appCache = "App 缓存"
@@ -89,19 +89,22 @@ struct ScanItem: Identifiable, Hashable {
 
 // MARK: - 一组（同包多版本）
 
-struct ItemGroup: Identifiable {
+struct ItemGroup: Identifiable, Hashable {
     let id = UUID()
     let kind: ItemKind
     let key: String
     var title: String
     var items: [ScanItem]
 
-    var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
+    var totalSize: Int64 { items.reduce(Int64(0)) { $0 + $1.size } }
     var newest: ScanItem? { items.max { $0.mtime < $1.mtime } }
     var olderItems: [ScanItem] {
         guard let n = newest else { return [] }
         return items.filter { $0.path != n.path }.sorted { $0.mtime > $1.mtime }
     }
+
+    static func == (a: ItemGroup, b: ItemGroup) -> Bool { a.id == b.id }
+    func hash(into h: inout Hasher) { h.combine(id) }
 }
 
 // MARK: - 扫描配置
@@ -141,7 +144,7 @@ struct ScanResult {
     var totalSize: Int64 = 0
 
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
-    func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
+    func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(Int64(0)) { $0 + $1.size } }
 }
 
 // MARK: - 进度
