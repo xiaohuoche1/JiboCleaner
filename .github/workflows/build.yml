@@ -10,12 +10,6 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 环境
-        run: |
-          xcodebuild -version
 
       - name: 准备 Python venv + Pillow
         run: |
@@ -27,35 +21,23 @@ jobs:
           echo "PYTHON=$RUNNER_TEMP/venv/bin/python" >> $GITHUB_ENV
 
       - name: 生成图标
-        run: |
-          set -euo pipefail
-          $PYTHON tools/gen_icon_ci.py
+        run: $PYTHON tools/gen_icon_ci.py
 
       - name: 构建
-        id: build
         run: |
-          set -o pipefail
           xcodebuild -project JiboCleaner.xcodeproj -scheme JiboCleaner \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             > /tmp/xcb.log 2>&1
           rc=$?
-          echo "rc=$rc"
-          grep -n "error:" /tmp/xcb.log | head -40 || true
+          echo "=== 编译错误 ==="
+          grep -E "error:" /tmp/xcb.log | head -30 || echo "(无 error: 行)"
+          echo "=== 错误摘要 ==="
+          grep -E "^(.*):[0-9]+:[0-9]+: error" /tmp/xcb.log | head -30 || true
+          echo "=== 最后 40 行 ==="
+          tail -40 /tmp/xcb.log
           exit $rc
-
-      - name: 回传日志到分支（失败时）
-        if: failure()
-        run: |
-          set -euo pipefail
-          git config user.name "ci-bot"
-          git config user.email "ci@local"
-          mkdir -p ci-logs
-          cp /tmp/xcb.log ci-logs/xcb.log || true
-          git add -f ci-logs/xcb.log
-          git commit -m "ci: 编译日志 $(date +%Y%m%d-%H%M%S)" || true
-          git push origin HEAD:ci-logs --force || true
 
       - name: 定位 app
         id: find
