@@ -1,0 +1,91 @@
+name: Build JiboCleaner
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境
+        run: |
+          xcodebuild -version
+          python3 --version
+          sw_vers
+
+      - name: 安装 Pillow
+        run: pip3 install --quiet pillow
+
+      - name: 生成图标
+        run: |
+          python3 tools/gen_icon_ci.py
+          ls -la JiboCleaner/Assets.xcassets/AppIcon.appiconset/
+
+      - name: 构建
+        run: |
+          set -o pipefail
+          xcodebuild -project JiboCleaner.xcodeproj -scheme JiboCleaner \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            ARCHS="arm64 arm64e" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            > /tmp/xcb.log 2>&1 ; rc=$?
+          tail -100 /tmp/xcb.log
+          if [ $rc -ne 0 ]; then echo "::error::xcodebuild failed"; exit $rc; fi
+
+      - name: 定位 app
+        id: find
+        run: |
+          APP=$(find build -name "JiboCleaner.app" -type d | head -1)
+          echo "app=$APP" >> $GITHUB_OUTPUT
+          ls -la "$APP"
+
+      - name: 签名
+        run: |
+          APP="${{ steps.find.outputs.app }}"
+          ENT="JiboCleaner/JiboCleaner.entitlements"
+          /usr/bin/codesign --force --sign - --entitlements "$ENT" --timestamp=none "$APP/JiboCleaner"
+          /usr/bin/codesign --force --deep --sign - --entitlements "$ENT" --timestamp=none "$APP"
+          /usr/bin/codesign -dv --verbose=4 "$APP" 2>&1 | head -20
+          /usr/bin/codesign --verify --deep --strict "$APP" && echo "verify OK"
+
+      - name: 打 ipa
+        run: |
+          APP="${{ steps.find.outputs.app }}"
+          python3 tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
+          cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
+          ls -la *.ipa *.tipa
+
+      - name: 校验包结构
+        run: |
+          python3 - <<'PY'
+          import zipfile, plistlib
+          z = zipfile.ZipFile("JiboCleaner_1.0.0.ipa")
+          names = z.namelist()
+          print("成员数", len(names))
+          ip = [n for n in names if n.endswith("Payload/JiboCleaner.app/Info.plist")][0]
+          pl = plistlib.loads(z.read(ip))
+          print("BundleId", pl["CFBundleIdentifier"])
+          print("Version", pl["CFBundleShortVersionString"])
+          exe = pl["CFBundleExecutable"]
+          print("Exe", exe, "存在:", f"Payload/JiboCleaner.app/{exe}" in names)
+          icons = [n for n in names if n.endswith(".png")]
+          print("PNG 数量", len(icons))
+          for i in icons[:6]: print("  ", i)
+          assert f"Payload/JiboCleaner.app/{exe}" in names
+          assert len(icons) > 0
+          print("结构 OK")
+          PY
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: JiboCleaner-ipa
+          path: |
+            *.ipa
+            *.tipa
+            /tmp/xcb.log
+          retention-days: 60
