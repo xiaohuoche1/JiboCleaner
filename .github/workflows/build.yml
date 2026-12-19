@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -26,9 +29,7 @@ jobs:
       - name: iOS 15 源码兼容修正
         run: |
           set -euo pipefail
-          # fontWeight 作用在容器 View 上是 iOS 16 API；移除后仍保留基础字体大小
           sed -i '' '/\.fontWeight(/d' JiboCleaner/ContentView.swift JiboCleaner/DetailViews.swift
-          # 在 Data 扩展内显式使用全局 max，避免被实例方法遮蔽
           sed -i '' 's/let cap = max(/let cap = Swift.max(/g' JiboCleaner/Parsers.swift
           grep -R -n -E 'fontWeight|let cap = max\(' JiboCleaner || true
 
@@ -42,11 +43,8 @@ jobs:
             > /tmp/xcb.log 2>&1
           rc=$?
           echo "===== xcodebuild rc=$rc ====="
-          echo "----- 编译错误 -----"
           grep -n "error:" /tmp/xcb.log | head -40
-          echo "----- 错误上下文 -----"
           grep -n -A3 -B3 "error:" /tmp/xcb.log | head -100
-          echo "----- 最后 50 行 -----"
           tail -50 /tmp/xcb.log
           exit $rc
 
@@ -95,7 +93,7 @@ jobs:
               print("结构 OK")
           PY
 
-      - name: 上传
+      - name: 上传构建 artifact
         uses: actions/upload-artifact@v4
         with:
           name: JiboCleaner-ipa
@@ -104,3 +102,13 @@ jobs:
             *.tipa
           retention-days: 60
           if-no-files-found: error
+
+      - name: 推送 IPA 交付分支
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C delivery-ipa
+          git add -f JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa
+          git commit -m "delivery: JiboCleaner 1.0.0 IPA" || true
+          git push origin HEAD:delivery-ipa --force
