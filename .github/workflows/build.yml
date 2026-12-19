@@ -33,7 +33,7 @@ jobs:
             ARCHS="arm64 arm64e" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             > /tmp/xcb.log 2>&1 ; rc=$?
-          tail -100 /tmp/xcb.log
+          tail -120 /tmp/xcb.log
           if [ $rc -ne 0 ]; then echo "::error::xcodebuild failed"; exit $rc; fi
 
       - name: 定位 app
@@ -71,11 +71,12 @@ jobs:
           print("BundleId", pl["CFBundleIdentifier"])
           print("Version", pl["CFBundleShortVersionString"])
           exe = pl["CFBundleExecutable"]
-          print("Exe", exe, "存在:", f"Payload/JiboCleaner.app/{exe}" in names)
+          print("Exe", exe, "存在:", "Payload/JiboCleaner.app/" + exe in names)
           icons = [n for n in names if n.endswith(".png")]
           print("PNG 数量", len(icons))
-          for i in icons[:6]: print("  ", i)
-          assert f"Payload/JiboCleaner.app/{exe}" in names
+          for i in icons[:6]:
+              print("  ", i)
+          assert "Payload/JiboCleaner.app/" + exe in names
           assert len(icons) > 0
           print("结构 OK")
           PY
