@@ -44,8 +44,6 @@ final class Scanner {
         }
     }
 
-    // 只进入用户下载/文稿、App 数据容器中的 Documents/Caches/Logs/tmp。
-    // 不向 /System、/usr、/Applications、/var/jb 插件目录或 App 安装包目录遍历。
     private static func shouldDescend(_ path: String) -> Bool {
         let p = canonicalMobilePath(path)
         guard p == "/var/mobile" || p.hasPrefix("/var/mobile/") else { return false }
@@ -54,22 +52,21 @@ final class Scanner {
         if parts.count == 1 { return ["downloads", "documents", "media", "library", "containers", "tmp"].contains(parts[0]) }
         switch parts[0] {
         case "downloads", "documents", "tmp": return true
-        case "media": return parts.count == 2 ? ["downloads", "documents"].contains(parts[1]) : ["downloads", "documents"].contains(parts[1])
+        case "media": return ["downloads", "documents"].contains(parts[1])
         case "library":
             if parts.count == 2 { return ["caches", "logs", "tmp", "mobile documents"].contains(parts[1]) }
             if parts[1] == "mobile documents" { return true }
-            if ["caches", "logs", "tmp"].contains(parts[1]) { return true }
-            return false
+            return ["caches", "logs", "tmp"].contains(parts[1])
         case "containers":
             if parts.count == 2 { return ["data", "shared"].contains(parts[1]) }
             if parts.count == 3 { return parts[1] == "data" ? parts[2] == "application" : (parts[1] == "shared" && parts[2] == "appgroup") }
-            if parts.count == 4 { return parts[1] == "data" && parts[2] == "application" || parts[1] == "shared" && parts[2] == "appgroup" }
+            if parts.count == 4 { return (parts[1] == "data" && parts[2] == "application") || (parts[1] == "shared" && parts[2] == "appgroup") }
             if parts.count == 5 {
                 if parts[1] == "data" && parts[2] == "application" { return ["documents", "library", "tmp"].contains(parts[4]) }
                 if parts[1] == "shared" && parts[2] == "appgroup" { return ["documents", "library"].contains(parts[4]) }
             }
             if parts.count >= 6 {
-                let scope = parts[1] == "data" && parts[2] == "application" || parts[1] == "shared" && parts[2] == "appgroup"
+                let scope = (parts[1] == "data" && parts[2] == "application") || (parts[1] == "shared" && parts[2] == "appgroup")
                 if !scope { return false }
                 if parts[4] == "documents" || parts[4] == "tmp" { return true }
                 if parts[4] == "library" { return ["caches", "logs", "tmp"].contains(parts[5]) }
@@ -89,7 +86,6 @@ final class Scanner {
     private func classify(path: String, name: String) -> ScanItem? {
         guard let a = try? fm.attributesOfItem(atPath: path) else { return nil }
         let size = (a[.size] as? NSNumber)?.int64Value ?? 0; let date = (a[.modificationDate] as? Date) ?? Date(); let low = name.lowercased(); let ext = (low as NSString).pathExtension
-        // 只列用户目录里的 IPA/TIPA/DEB；系统安装文件不进入结果。
         if (low.hasSuffix(".ipa") || low.hasSuffix(".tipa")) && Self.isSafePackagePath(path) {
             var bid: String?, ver: String?; if let x = IPAParser.parse(URL(fileURLWithPath: path)) { bid = x.bundleId; ver = x.version }
             return ScanItem(path: path, size: size, kind: .ipa, mtime: date, groupKey: "\(bid ?? path)@\(ver ?? "?")", displayName: bid ?? (name as NSString).deletingPathExtension, subtitle: "v\(ver ?? "?")")
@@ -116,9 +112,14 @@ final class Scanner {
         let p = canonicalMobilePath(path)
         return p.contains("/downloads/") || p.contains("/documents/") || p.contains("/media/downloads/")
     }
+    private static func hasPath(_ path: String, root: String) -> Bool { path == root || path.hasPrefix(root + "/") }
     private static func isSafeCachePath(_ path: String) -> Bool {
         let p = canonicalMobilePath(path)
-        return p.hasPrefix("/var/mobile/library/caches/") || p.hasPrefix("/var/mobile/library/logs/") || p.hasPrefix("/var/mobile/tmp/") || p.hasPrefix("/var/tmp/") || p.contains("/containers/data/application/") && (p.contains("/library/caches/") || p.contains("/library/logs/") || p.contains("/tmp/")) || p.contains("/containers/shared/appgroup/") && p.contains("/library/caches/")
+        let roots = ["/var/mobile/library/caches", "/var/mobile/library/logs", "/var/mobile/tmp", "/var/tmp"]
+        if roots.contains(where: { hasPath(p, root: $0) }) { return true }
+        let appCache = p.contains("/containers/data/application/") && (["/library/caches", "/library/logs", "/tmp"].contains(where: { p.hasSuffix($0) || p.contains($0 + "/") }))
+        let groupCache = p.contains("/containers/shared/appgroup/") && (p.hasSuffix("/library/caches") || p.contains("/library/caches/"))
+        return appCache || groupCache
     }
     private static func isSafeGarbagePath(_ path: String) -> Bool { isSafeCachePath(path) || isSafePackagePath(path) }
     static func isDeletionProtected(_ path: String) -> Bool { !isSafeGarbagePath(path) }
