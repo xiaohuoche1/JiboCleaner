@@ -15,23 +15,21 @@ jobs:
         run: |
           xcodebuild -version
           python3 --version
-          which python3
           sw_vers
 
-      - name: 安装 Pillow（brew python 不受 PEP668 限制）
+      - name: 安装 Pillow
         run: |
-          set -x
-          brew install python@3.12 || true
+          set -euo pipefail
+          brew install python@3.12
           PY=/opt/homebrew/bin/python3.12
-          if [ ! -x "$PY" ]; then PY=$(which python3); fi
           echo "PYTHON=$PY" >> $GITHUB_ENV
-          "$PY" -m pip install --quiet --upgrade pip || true
-          "$PY" -m pip install --quiet pillow 2>&1 | tail -5 || \
-            "$PY" -m pip install --quiet --break-system-packages pillow
+          "$PY" -m pip install --break-system-packages --quiet --upgrade pip
+          "$PY" -m pip install --break-system-packages --quiet pillow
           "$PY" -c "import PIL; print('PIL', PIL.__version__)"
 
       - name: 生成图标
         run: |
+          set -euo pipefail
           $PYTHON tools/gen_icon_ci.py
           ls -la JiboCleaner/Assets.xcassets/AppIcon.appiconset/
 
@@ -55,6 +53,7 @@ jobs:
 
       - name: 签名
         run: |
+          set -euo pipefail
           APP="${{ steps.find.outputs.app }}"
           ENT="JiboCleaner/JiboCleaner.entitlements"
           /usr/bin/codesign --force --sign - --entitlements "$ENT" --timestamp=none "$APP/JiboCleaner"
@@ -64,6 +63,7 @@ jobs:
 
       - name: 打 ipa
         run: |
+          set -euo pipefail
           APP="${{ steps.find.outputs.app }}"
           $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
           cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
@@ -71,6 +71,7 @@ jobs:
 
       - name: 校验包结构
         run: |
+          set -euo pipefail
           $PYTHON - <<'PY'
           import zipfile, plistlib
           z = zipfile.ZipFile("JiboCleaner_1.0.0.ipa")
@@ -92,6 +93,7 @@ jobs:
           PY
 
       - name: 上传
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: JiboCleaner-ipa
@@ -100,3 +102,4 @@ jobs:
             *.tipa
             /tmp/xcb.log
           retention-days: 60
+          if-no-files-found: warn
