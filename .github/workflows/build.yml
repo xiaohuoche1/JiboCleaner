@@ -25,18 +25,20 @@ jobs:
 
       - name: 构建
         run: |
+          set +e
           xcodebuild -project JiboCleaner.xcodeproj -scheme JiboCleaner \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             > /tmp/xcb.log 2>&1
           rc=$?
-          echo "=== 编译错误 ==="
-          grep -E "error:" /tmp/xcb.log | head -30 || echo "(无 error: 行)"
-          echo "=== 错误摘要 ==="
-          grep -E "^(.*):[0-9]+:[0-9]+: error" /tmp/xcb.log | head -30 || true
-          echo "=== 最后 40 行 ==="
-          tail -40 /tmp/xcb.log
+          echo "===== xcodebuild rc=$rc ====="
+          echo "----- 编译错误 -----"
+          grep -n "error:" /tmp/xcb.log | head -40
+          echo "----- 错误上下文 -----"
+          grep -n -A3 -B3 "error:" /tmp/xcb.log | head -80
+          echo "----- 最后 50 行 -----"
+          tail -50 /tmp/xcb.log
           exit $rc
 
       - name: 定位 app
