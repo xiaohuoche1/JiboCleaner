@@ -4,9 +4,13 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = ScanViewModel()
     @State private var showDeleteConfirm = false
+    @State private var goKind: ItemKind?
+    @State private var goGroup: ItemGroup?
+    @State private var kindActive = false
+    @State private var groupActive = false
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             ZStack {
                 Theme.bg.ignoresSafeArea()
 
@@ -17,23 +21,14 @@ struct ContentView: View {
                 } else {
                     resultView
                 }
+
+                // iOS 15 兼容的编程式导航
+                hiddenLinks
             }
-            .navigationTitle("季伯清道夫")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if vm.result != nil && !vm.scanning {
-                        Button {
-                            vm.rescan()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                }
-            }
-            .toolbarBackground(Theme.bg, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .navigationBarTitle("季伯清道夫", displayMode: .inline)
+            .navigationBarItems(trailing: trailingButton)
         }
+        .navigationViewStyle(.stack)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
         .alert("确认删除", isPresented: $showDeleteConfirm) {
@@ -46,6 +41,50 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 导航
+    private var hiddenLinks: some View {
+        Group {
+            NavigationLink(isActive: $kindActive) {
+                if let k = goKind {
+                    ItemListView(kind: k,
+                                 items: vm.result?.items(for: k) ?? [],
+                                 vm: vm)
+                }
+            } label: { EmptyView() }
+            .hidden()
+
+            NavigationLink(isActive: $groupActive) {
+                if let g = goGroup {
+                    GroupView(group: g, vm: vm)
+                }
+            } label: { EmptyView() }
+            .hidden()
+        }
+    }
+
+    private func openKind(_ k: ItemKind) {
+        goKind = k
+        kindActive = true
+    }
+
+    private func openGroup(_ g: ItemGroup) {
+        goGroup = g
+        groupActive = true
+    }
+
+    @ViewBuilder
+    private var trailingButton: some View {
+        if vm.result != nil && !vm.scanning {
+            Button {
+                vm.rescan()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+        } else {
+            EmptyView()
+        }
+    }
+
     // MARK: 空闲态
     private var idleView: some View {
         VStack(spacing: 24) {
@@ -55,7 +94,8 @@ struct ContentView: View {
 
             VStack(spacing: 8) {
                 Text("扫一遍整个设备")
-                    .font(.title2.weight(.semibold))
+                    .font(.title2)
+                    .fontWeight(.semibold)
                 Text("找出 ipa、deb、App 缓存、系统缓存、日志、\n临时文件和重复副本")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -65,10 +105,13 @@ struct ContentView: View {
             Button {
                 vm.scan()
             } label: {
-                Label("开始扫描", systemImage: "magnifyingglass")
-                    .font(.headline)
-                    .frame(maxWidth: 240)
-                    .padding(.vertical, 14)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                    Text("开始扫描")
+                }
+                .font(.headline)
+                .frame(maxWidth: 240)
+                .padding(.vertical, 14)
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
@@ -108,7 +151,6 @@ struct ContentView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                    .truncationMode(.middle)
                     .padding(.horizontal, 40)
             }
 
@@ -124,11 +166,12 @@ struct ContentView: View {
             VStack(spacing: 16) {
                 summaryCard
                 kindSection
-                if let r = vm.result, !r.groups.isEmpty {
-                    versionSection(groups: r.groups)
+                if let gs = vm.result?.groups, !gs.isEmpty {
+                    versionSection(groups: gs)
                 }
             }
             .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 100)
         }
         .safeAreaInset(edge: .bottom) {
@@ -155,7 +198,8 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        .background(Theme.card)
+        .cornerRadius(18)
     }
 
     // MARK: 分类列表
@@ -169,29 +213,36 @@ struct ContentView: View {
                             size: vm.result?.size(for: kind) ?? 0,
                             selected: vm.kindFullySelected(kind),
                             toggle: { vm.toggleKind(kind) },
-                            open: { vm.openKind = kind })
+                            open: { openKind(kind) })
                     Divider().background(Theme.line)
                 }
             }
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        .background(Theme.card)
+        .cornerRadius(18)
     }
 
     // MARK: 多版本包
     private func versionSection(groups: [ItemGroup]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("同包多版本", systemImage: "square.stack.3d.up.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.accent)
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up.fill")
+                Text("同包多版本")
+            }
+            .font(.subheadline)
+            .fontWeight(.semibold)
+            .foregroundStyle(Theme.accent)
 
             ForEach(groups) { g in
                 Button {
-                    vm.openGroup = g
+                    openGroup(g)
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(g.title)
-                                .font(.subheadline.weight(.medium))
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Text("\(g.items.count) 个版本 · \(g.kind.rawValue)")
                                 .font(.caption2)
@@ -199,7 +250,8 @@ struct ContentView: View {
                         }
                         Spacer()
                         Text(ByteFmt.string(g.totalSize))
-                            .font(.caption.weight(.medium))
+                            .font(.caption)
+                            .fontWeight(.medium)
                             .foregroundStyle(Theme.accent)
                         Image(systemName: "chevron.right")
                             .font(.caption2)
@@ -214,7 +266,8 @@ struct ContentView: View {
             }
         }
         .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+        .background(Theme.card)
+        .cornerRadius(18)
     }
 
     // MARK: 底部操作条
@@ -223,20 +276,28 @@ struct ContentView: View {
             Button {
                 vm.selectDefaults()
             } label: {
-                Label("智能勾选", systemImage: "wand.and.rays")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.rays")
+                    Text("智能勾选")
+                }
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
             }
             .buttonStyle(.bordered)
 
             Button {
                 showDeleteConfirm = true
             } label: {
-                Label("清理", systemImage: "trash")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
+                HStack(spacing: 6) {
+                    Image(systemName: "trash")
+                    Text("清理")
+                }
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
@@ -248,21 +309,15 @@ struct ContentView: View {
         .overlay(alignment: .top) {
             if let t = vm.toast {
                 Text(t)
-                    .font(.caption.weight(.medium))
+                    .font(.caption)
+                    .fontWeight(.medium)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Theme.accent.opacity(0.9), in: Capsule())
+                    .background(Theme.accent.opacity(0.9))
+                    .cornerRadius(20)
                     .foregroundStyle(.black)
                     .offset(y: -38)
             }
-        }
-        .navigationDestination(item: $vm.openKind) { kind in
-            ItemListView(kind: kind,
-                         items: vm.result?.items(for: kind) ?? [],
-                         vm: vm)
-        }
-        .navigationDestination(item: $vm.openGroup) { g in
-            GroupView(group: g, vm: vm)
         }
     }
 }
@@ -291,12 +346,13 @@ struct KindRow: View {
                         .font(.system(size: 15))
                         .foregroundStyle(Color(hex: kind.tint))
                         .frame(width: 30, height: 30)
-                        .background(Color(hex: kind.tint).opacity(0.15),
-                                    in: RoundedRectangle(cornerRadius: 8))
+                        .background(Color(hex: kind.tint).opacity(0.15))
+                        .cornerRadius(8)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(kind.rawValue)
-                            .font(.subheadline.weight(.medium))
+                            .font(.subheadline)
+                            .fontWeight(.medium)
                             .foregroundStyle(.primary)
                         Text("\(count) 项")
                             .font(.caption2)
@@ -306,7 +362,8 @@ struct KindRow: View {
                     Spacer()
 
                     Text(ByteFmt.string(size))
-                        .font(.caption.weight(.medium))
+                        .font(.caption)
+                        .fontWeight(.medium)
                         .foregroundStyle(.secondary)
 
                     Image(systemName: "chevron.right")
