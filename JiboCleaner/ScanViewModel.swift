@@ -12,6 +12,8 @@ final class ScanViewModel: ObservableObject {
     @Published var lastFreed: Int64 = 0
     @Published var toast: String?
     @Published private(set) var selectedPaths: Set<String> = []
+    @Published var openKind: ItemKind?
+    @Published var openGroup: ItemGroup?
 
     private var task: Task<Void, Never>?
 
@@ -141,7 +143,6 @@ final class ScanViewModel: ObservableObject {
             toast = "已删 \(done) 项，\(failed.count) 项失败"
         }
 
-        // 从结果里剔除已删项
         if let r = result {
             let gone = Set(victims.map { $0.path })
             let still = r.items.filter { !gone.contains($0.path) }
