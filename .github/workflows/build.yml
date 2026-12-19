@@ -90,7 +90,7 @@ jobs:
               assert any(n.endswith(".png") for n in names)
               print("IPA OK", pl["CFBundleShortVersionString"], "members", len(names))
           b = Path("JiboCleaner_1.0.0_rootless.deb").read_bytes()
-          assert b.startswith(b"!<arch>\\n")
+          assert b[:8] == bytes((33, 60, 97, 114, 99, 104, 62, 10))
           p, members = 8, {}
           while p < len(b):
               h = b[p:p+60]
@@ -99,7 +99,7 @@ jobs:
               members[name] = b[p+60:p+60+size]
               p += 60 + size + (size % 2)
           assert set(members) == {"debian-binary", "control.tar.xz", "data.tar.xz"}
-          assert members["debian-binary"] == b"2.0\\n"
+          assert members["debian-binary"] == bytes((50, 46, 48, 10))
           with tarfile.open(fileobj=io.BytesIO(lzma.decompress(members["control.tar.xz"]))) as tf:
               control = tf.extractfile("./control").read().decode()
               assert "Architecture: iphoneos-arm64" in control
