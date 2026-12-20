@@ -31,8 +31,8 @@ import sys
 import tarfile
 from pathlib import Path
 
-MARKER = b"JIBOCLEANER-1.1.2-FULLDISK-BACKGROUND"
-CAP = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient"
+MARKER = b"JIBOCLEANER-1.1.3-FULLDISK-BACKGROUND"
+CAP = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta"
 SYMBOLS = [b"beginBackgroundTask", b"endBackgroundTask", b"ForegroundNotification", b"BackgroundNotification"]
 FORBIDDEN = [b"shouldDescend", b"isSafePackagePath", b"canonicalMobilePath"]
 APP = "Applications/JiboCleaner.app/"

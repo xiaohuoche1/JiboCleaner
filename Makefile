@@ -11,7 +11,7 @@
 #   make clean package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_DEBUG=0
 
 # 版本号只在这一处维护；workflow 会读它去改 control 与产物文件名。
-PACKAGE_VERSION = 1.1.2
+PACKAGE_VERSION = 1.1.3
 
 export ARCHS = arm64
 

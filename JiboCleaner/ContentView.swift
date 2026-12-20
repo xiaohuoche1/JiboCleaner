@@ -40,6 +40,7 @@ struct ContentView: View {
     @State private var goGroup: ItemGroup?
     @State private var kindActive = false
     @State private var groupActive = false
+    @State private var showTrash = false
 
     var body: some View {
         NavigationView {
@@ -64,7 +65,13 @@ struct ContentView: View {
         .navigationViewStyle(.stack)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
-        .onAppear { vm.bindLifecycle() }
+        .onAppear {
+            vm.bindLifecycle()
+            vm.refreshTrash()
+        }
+        .sheet(isPresented: $showTrash) {
+            TrashView(vm: vm)
+        }
         .alert("确认删除", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("删除 \(vm.selectedCount) 项", role: .destructive) { vm.deleteSelected() }
@@ -141,7 +148,9 @@ struct ContentView: View {
                 chip("多版本识别", "square.stack.3d.up.fill")
             }
 
-            Button { vm.scan() } label: {
+            modePicker
+
+            Button { vm.scan(mode: vm.mode) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 15, weight: .semibold))
@@ -165,6 +174,23 @@ struct ContentView: View {
                     .padding(.horizontal)
             }
 
+            if !vm.trashEntries.isEmpty {
+                Button { showTrash = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash.slash")
+                            .font(.system(size: 11))
+                        Text("回收站 \(vm.trashEntries.count) 项 · \(ByteFmt.string(vm.trashBytes))")
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(Theme.sub)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Theme.card))
+                    .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
             Spacer(minLength: 8)
 
             MascotStage()
@@ -174,6 +200,38 @@ struct ContentView: View {
             Spacer(minLength: 0)
         }
         .padding()
+    }
+
+    /// 极速 / 全盘 切换
+    private var modePicker: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(ScanMode.allCases) { m in
+                    Button { vm.mode = m } label: {
+                        Text(m.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(vm.mode == m ? Color(red: 0.01, green: 0.06, blue: 0.08) : Theme.sub)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(vm.mode == m ? AnyShapeStyle(Theme.hGradient) : AnyShapeStyle(Color.clear))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Theme.line, lineWidth: 1))
+
+            Text(vm.mode.hint)
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.sub.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: 300)
     }
 
     private func chip(_ text: String, _ icon: String) -> some View {
@@ -229,9 +287,16 @@ struct ContentView: View {
                 Text("已发现 \(vm.progress.scanned) 项 · \(ByteFmt.string(vm.progress.foundBytes))")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.accent)
-                Text("待扫 \(vm.progress.queued) 目录")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.sub)
+                HStack(spacing: 10) {
+                    Text("待扫 \(vm.progress.queued) 目录")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.sub)
+                    if !vm.etaText.isEmpty {
+                        Text(vm.etaText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.accent2)
+                    }
+                }
                 Text(vm.progress.currentPath)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Theme.sub.opacity(0.8))
@@ -317,6 +382,9 @@ struct ContentView: View {
                 if let r = vm.result, !r.complete {
                     incompleteBanner
                 }
+                if !vm.lastBatch.isEmpty {
+                    undoBar
+                }
                 summaryCard
                 kindSection
                 if let gs = vm.result?.groups, !gs.isEmpty {
@@ -328,6 +396,29 @@ struct ContentView: View {
             .padding(.bottom, 110)
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
+    }
+
+    private var undoBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已移入回收站 \(vm.lastBatch.count) 项")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("撤销可以放回原位，清空才真正释放空间")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.sub)
+            }
+            Spacer()
+            Button("撤销") { vm.undoLastDelete() }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent2)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.accent.opacity(0.25), lineWidth: 1))
     }
 
     private var incompleteBanner: some View {
@@ -465,6 +556,16 @@ struct ContentView: View {
     // MARK: 底部操作条
     private var bottomBar: some View {
         HStack(spacing: 12) {
+            Button { showTrash = true; vm.refreshTrash() } label: {
+                Image(systemName: "trash.slash")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.sub)
+                    .padding(.vertical, 14)
+                    .padding(.horizontal, 14)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+            }
+            .buttonStyle(.plain)
+
             Button { vm.selectDefaults() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "wand.and.rays")
@@ -694,6 +795,77 @@ struct Triangle: Shape {
         p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
         p.closeSubpath()
         return p
+    }
+}
+
+// MARK: - 回收站
+struct TrashView: View {
+    @ObservedObject var vm: ScanViewModel
+    @Environment(\.presentationMode) private var presentation
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 12) {
+                        if vm.trashEntries.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "trash.slash")
+                                    .font(.system(size: 40, weight: .thin))
+                                    .foregroundStyle(Theme.sub)
+                                Text("回收站是空的")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            .padding(.top, 80)
+                        } else {
+                            HStack {
+                                Text("\(vm.trashEntries.count) 项 · \(ByteFmt.string(vm.trashBytes))")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Button("全部清空") { vm.emptyTrash() }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.danger)
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+
+                            ForEach(vm.trashEntries) { e in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(e.name)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Text(e.original)
+                                            .font(.system(size: 9, design: .monospaced))
+                                            .foregroundStyle(Theme.sub)
+                                            .lineLimit(1)
+                                        Text(ByteFmt.string(e.size))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                    Spacer()
+                                    Button("恢复") { vm.restore(e) }
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Theme.accent2)
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationBarTitle("回收站", displayMode: .inline)
+            .navigationBarItems(trailing: Button("完成") { presentation.wrappedValue.dismiss() }
+                .foregroundStyle(Theme.accent))
+        }
+        .navigationViewStyle(.stack)
+        .preferredColorScheme(.dark)
     }
 }
 

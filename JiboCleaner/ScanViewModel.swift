@@ -18,6 +18,15 @@ final class ScanViewModel: ObservableObject {
     @Published private(set) var barFraction: Double = 0
     /// 当前是否持有后台执行权（切到后台后 iOS 给的那段）
     @Published private(set) var hasBackgroundTime = false
+    /// 扫描档位（极速 / 全盘）
+    @Published var mode: ScanMode = .full
+    /// 回收站镜像
+    @Published private(set) var trashEntries: [TrashEntry] = []
+    @Published private(set) var trashBytes: Int64 = 0
+    /// 最近一次「移入回收站」的批次，用于撤销
+    @Published private(set) var lastBatch: [TrashEntry] = []
+    /// 剩余时间文案
+    @Published private(set) var etaText: String = ""
 
     private var task: Task<Void, Never>?
     private var engine: ScanEngine?
@@ -25,6 +34,7 @@ final class ScanViewModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     /// 每次扫描递增；旧扫描的回调据此丢弃，避免停止后又被旧结果覆盖
     private var generation = 0
+    private var startedAt: Date?
 
     var selectedCount: Int { selectedPaths.count }
     var selectedSize: Int64 {
@@ -34,6 +44,12 @@ final class ScanViewModel: ObservableObject {
     var selectedItems: [ScanItem] {
         guard let r = result else { return [] }
         return r.items.filter { selectedPaths.contains($0.path) }
+    }
+
+    init() {
+        TrashStore.shared.purgeOld(days: 7)
+        trashEntries = TrashStore.shared.entries
+        trashBytes = TrashStore.shared.totalBytes
     }
 
     // MARK: 生命周期绑定
@@ -92,6 +108,10 @@ final class ScanViewModel: ObservableObject {
 
     // MARK: 扫描控制
     func scan() {
+        scan(mode: mode)
+    }
+
+    func scan(mode selected: ScanMode) {
         guard !scanning else { return }
         generation += 1
         let gen = generation
@@ -103,7 +123,11 @@ final class ScanViewModel: ObservableObject {
         progress = ScanProgress()
         barFraction = 0
 
-        let engine = ScanEngine(config: .default)
+        mode = selected
+        startedAt = Date()
+        etaText = ""
+        lastBatch = []
+        let engine = ScanEngine(config: selected.config)
         self.engine = engine
 
         task = Task.detached(priority: .userInitiated) { [weak self] in
@@ -111,6 +135,7 @@ final class ScanViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, self.scanning, self.generation == gen else { return }
                     self.progress = p
+                    self.updateETA(p)
                     // 单调不回退，避免队列增长时进度条来回跳
                     let target = min(0.97, p.fraction)
                     if target > self.barFraction { self.barFraction = target }
@@ -236,6 +261,53 @@ final class ScanViewModel: ObservableObject {
     func deselect(_ items: [ScanItem]) { items.forEach { selectedPaths.remove($0.path) } }
 
     // MARK: 删除
+    private func updateETA(_ p: ScanProgress) {
+        guard let t0 = startedAt, p.fraction > 0.03, p.fraction < 0.995 else {
+            etaText = ""
+            return
+        }
+        let elapsed = Date().timeIntervalSince(t0)
+        let remain = elapsed * (1 - p.fraction) / p.fraction
+        guard remain.isFinite, remain > 3 else {
+            etaText = ""
+            return
+        }
+        etaText = remain < 60
+            ? "约剩 \(Int(remain.rounded())) 秒"
+            : "约剩 \(Int((remain / 60).rounded())) 分钟"
+    }
+
+    func refreshTrash() {
+        TrashStore.shared.reload()
+        trashEntries = TrashStore.shared.entries
+        trashBytes = TrashStore.shared.totalBytes
+    }
+
+    func undoLastDelete() {
+        guard !lastBatch.isEmpty else { return }
+        var ok = 0
+        for e in lastBatch where TrashStore.shared.restore(e) { ok += 1 }
+        lastBatch = []
+        refreshTrash()
+        toast = "已恢复 \(ok) 项，重扫一次即可重新看到"
+        clearToastLater()
+    }
+
+    func emptyTrash() {
+        let freed = TrashStore.shared.empty()
+        lastBatch = []
+        refreshTrash()
+        toast = "回收站已清空，释放 \(ByteFmt.string(freed))"
+        clearToastLater()
+    }
+
+    func restore(_ entry: TrashEntry) {
+        let ok = TrashStore.shared.restore(entry)
+        refreshTrash()
+        toast = ok ? "已恢复 \(entry.name)" : "恢复失败：\(entry.name)"
+        clearToastLater()
+    }
+
     func deleteSelected() {
         let victims = selectedItems.filter { ScanEngine.isDeletable($0) }
         guard !victims.isEmpty else {
@@ -243,30 +315,22 @@ final class ScanViewModel: ObservableObject {
             clearToastLater()
             return
         }
-        let fm = FileManager.default
-        var freed: Int64 = 0
-        var failed: [String] = []
-        for it in victims {
-            // 删除前再校验一次，防止扫描后到删除前路径被替换成受保护区
-            guard ScanEngine.isDeletable(it) else {
-                failed.append(it.url.lastPathComponent)
-                continue
-            }
-            do {
-                try fm.removeItem(atPath: it.path)
-                freed += it.size
-            } catch {
-                failed.append(it.url.lastPathComponent)
-            }
-        }
+        // 删除前再过滤一遍受保护项，然后整体移入回收站（同卷 move，秒级完成，可撤销）
+        let safe = victims.filter { ScanEngine.isDeletable($0) }
+        let res = TrashStore.shared.move(safe)
+        let freed = res.bytes
+        let failed = res.failed
+        lastBatch = res.moved
+        refreshTrash()
+
         lastFreed = freed
         toast = failed.isEmpty
-            ? "已删除 \(victims.count) 项，释放 \(ByteFmt.string(freed))"
-            : "已删 \(victims.count - failed.count) 项，\(failed.count) 项失败"
+            ? "已移入回收站 \(res.moved.count) 项 · \(ByteFmt.string(freed))，可撤销"
+            : "已移入 \(res.moved.count) 项，\(failed.count) 项失败"
         clearToastLater()
 
         if let r = result {
-            let gone = Set(victims.map { $0.path })
+            let gone = Set(res.moved.map { $0.original })
             let still = r.items.filter { !gone.contains($0.path) }
             var nr = ScanResult()
             nr.items = still

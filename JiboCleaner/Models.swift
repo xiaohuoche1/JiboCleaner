@@ -200,6 +200,19 @@ enum VersionCompare {
     }
 }
 
+/// 扫描档位：极速只走「装了东西的地方」，全盘走整盘
+enum ScanMode: String, CaseIterable, Identifiable {
+    case fast, full
+    var id: String { rawValue }
+    var title: String { self == .fast ? "极速" : "全盘" }
+    var hint: String {
+        self == .fast
+            ? "只扫 App 容器、下载、文稿、缓存与 dpkg 区，通常 20～60 秒"
+            : "整盘遍历，含越狱分区与所有目录，耗时长但最彻底"
+    }
+    var config: ScanConfig { self == .fast ? .fast : .default }
+}
+
 struct ScanConfig {
     var roots: [String]
     var kinds: Set<ItemKind>
@@ -209,6 +222,128 @@ struct ScanConfig {
 
     static var `default`: ScanConfig {
         ScanConfig(roots: ["/"], kinds: Set(ItemKind.allCases), maxDepth: 24)
+    }
+
+    /// 极速档：只枚举会产生清理物的根，跳过系统树与相册
+    static var fast: ScanConfig {
+        ScanConfig(roots: [
+            "/private/var/mobile/Containers/Data/Application",
+            "/private/var/mobile/Documents",
+            "/private/var/mobile/Downloads",
+            "/private/var/mobile/Media/Downloads",
+            "/private/var/mobile/Library/Mobile Documents",
+            "/private/var/mobile/Library/Logs",
+            "/private/var/mobile/Library/Caches",
+            "/var/jb/var/mobile/Documents",
+            "/var/jb/Library/MobileSubstrate/DynamicLibraries"
+        ], kinds: Set(ItemKind.allCases), maxDepth: 6, detectDuplicates: false)
+    }
+}
+
+// MARK: - 回收站（删除可撤销）
+struct TrashEntry: Codable, Identifiable {
+    var id: String { trashed }
+    var name: String
+    var original: String
+    var trashed: String
+    var size: Int64
+    var date: Date
+    var kind: String
+}
+
+final class TrashStore {
+    static let shared = TrashStore()
+
+    private let fm = FileManager.default
+    private let base = "/private/var/mobile/Library/JiboCleaner/trash"
+    private(set) var entries: [TrashEntry] = []
+
+    private var indexURL: URL {
+        URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("index.json")
+    }
+
+    init() { reload() }
+
+    func reload() {
+        guard let d = try? Data(contentsOf: indexURL) else { entries = []; return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        entries = (try? dec.decode([TrashEntry].self, from: d)) ?? []
+    }
+
+    private func persist() {
+        try? fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        if let d = try? enc.encode(entries) { try? d.write(to: indexURL, options: .atomic) }
+    }
+
+    var totalBytes: Int64 { entries.reduce(0) { $0 + $1.size } }
+
+    /// 移入回收站：同卷 move 是秒完成的（只改目录项），不影响性能和权限
+    func move(_ items: [ScanItem]) -> (moved: [TrashEntry], failed: [String], bytes: Int64) {
+        var moved: [TrashEntry] = []
+        var failed: [String] = []
+        var bytes: Int64 = 0
+        let batch = String(Int(Date().timeIntervalSince1970))
+        let dir = base + "/" + batch
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+        for it in items {
+            let name = it.url.lastPathComponent
+            let tag = String(UUID().uuidString.prefix(8))
+            let dest = dir + "/" + tag + (name.isEmpty ? "" : "-" + name)
+            do {
+                try fm.moveItem(atPath: it.path, toPath: dest)
+            } catch {
+                // 跨卷极少见：退化成拷贝后删原文件
+                do {
+                    try fm.copyItem(atPath: it.path, toPath: dest)
+                    try fm.removeItem(atPath: it.path)
+                } catch {
+                    failed.append(name)
+                    continue
+                }
+            }
+            moved.append(TrashEntry(name: name.isEmpty ? it.displayName : name,
+                                    original: it.path,
+                                    trashed: dest,
+                                    size: it.size,
+                                    date: Date(),
+                                    kind: it.kind.rawValue))
+            bytes += it.size
+        }
+        entries.append(contentsOf: moved)
+        persist()
+        return (moved, failed, bytes)
+    }
+
+    @discardableResult
+    func restore(_ entry: TrashEntry) -> Bool {
+        let parent = (entry.original as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        if (try? fm.moveItem(atPath: entry.trashed, toPath: entry.original)) == nil { return false }
+        entries.removeAll { $0.trashed == entry.trashed }
+        persist()
+        return true
+    }
+
+    @discardableResult
+    func empty() -> Int64 {
+        let freed = totalBytes
+        try? fm.removeItem(atPath: base)
+        entries = []
+        return freed
+    }
+
+    /// 超过 7 天自动清掉，避免回收站自己变成新的垃圾
+    func purgeOld(days: Int = 7) {
+        let cut = Date().addingTimeInterval(-Double(days) * 86400)
+        let old = entries.filter { $0.date < cut }
+        guard !old.isEmpty else { return }
+        for e in old { try? fm.removeItem(atPath: e.trashed) }
+        entries.removeAll { $0.date < cut }
+        persist()
     }
 }
 

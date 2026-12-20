@@ -88,7 +88,16 @@ final class ScanEngine: @unchecked Sendable {
     init(config: ScanConfig) {
         self.config = config
         for root in config.roots {
-            let p = ScanEngine.canonical(root)
+            // /var/jb 是软链，canonical 会把它错改成 /private/var/jb；这里先映射到真实越狱根
+            var r = root
+            if r == "/var/jb" || r.hasPrefix("/var/jb/") {
+                if let jb = ScanEngine.jbRoot {
+                    r = jb + String(r.dropFirst("/var/jb".count))
+                } else {
+                    continue
+                }
+            }
+            let p = ScanEngine.canonical(r)
             if seen.contains(p) { continue }
             seen.insert(p)
             queue.append(Frame(path: p, depth: 0))
