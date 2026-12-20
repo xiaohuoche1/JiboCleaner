@@ -41,6 +41,9 @@ final class ScanViewModel: ObservableObject {
     @Published var showHistory = false
     @Published var showWhitelist = false
     @Published var showEnv = false
+    /// 回收站操作进行中（清空/恢复），用来禁用重复点击并显示进度
+    @Published private(set) var trashBusy = false
+    @Published private(set) var trashProgress: String = ""
 
     private var task: Task<Void, Never>?
     private var engine: ScanEngine?
@@ -338,15 +341,57 @@ final class ScanViewModel: ObservableObject {
     }
 
     func undoLastDelete() {
-        guard !lastBatch.isEmpty else { return }
-        var ok = 0
-        for e in lastBatch where TrashStore.shared.restore(e) { ok += 1 }
-        lastBatch = []
-        refreshTrash()
-        ScanCache.clear()
-        isCached = false
-        toast = "已恢复 \(ok) 项，重扫一次即可重新看到"
-        clearToastLater()
+        guard !lastBatch.isEmpty, !trashBusy else { return }
+        let batch = lastBatch
+        trashBusy = true
+        trashProgress = "正在撤销 0/\(batch.count)"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var ok = 0
+            var failMsg = ""
+            for (i, e) in batch.enumerated() {
+                let r = TrashStore.shared.restoreDetailed(e)
+                if r.ok { ok += 1 } else if failMsg.isEmpty { failMsg = r.message }
+                Task { @MainActor in self.trashProgress = "正在撤销 \(i + 1)/\(batch.count)" }
+            }
+            Task { @MainActor in
+                self.trashBusy = false
+                self.trashProgress = ""
+                self.lastBatch = []
+                self.refreshTrash()
+                ScanCache.clear()
+                self.isCached = false
+                if ok == batch.count {
+                    self.toast = "已恢复 \(ok) 项，重扫一次即可重新看到"
+                } else {
+                    self.toast = "恢复 \(ok)/\(batch.count) 项，其余失败：\(failMsg)"
+                }
+                self.clearToastLater(6)
+            }
+        }
+    }
+
+    /// 单项彻底删除（恢复不了时的出口）
+    func deleteTrashEntry(_ entry: TrashEntry) {
+        guard !trashBusy else { return }
+        trashBusy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var msg = ""
+            if FileManager.default.fileExists(atPath: entry.trashed) {
+                do { try FileManager.default.removeItem(atPath: entry.trashed) }
+                catch { msg = TrashStore.reason(error) }
+            }
+            Task { @MainActor in
+                self.trashBusy = false
+                if msg.isEmpty {
+                    TrashStore.shared.dropEntry(entry)
+                    self.toast = "已彻底删除 \(entry.name.prefix(8))"
+                } else {
+                    self.toast = "删除失败：\(msg)"
+                }
+                self.refreshTrash()
+                self.clearToastLater(6)
+            }
+        }
     }
 
     /// 导出可读报告到 Documents，返回文件路径用于分享
@@ -411,18 +456,50 @@ final class ScanViewModel: ObservableObject {
     }()
 
     func emptyTrash() {
-        let freed = TrashStore.shared.empty()
-        lastBatch = []
-        refreshTrash()
-        toast = "回收站已清空，释放 \(ByteFmt.string(freed))"
-        clearToastLater()
+        guard !trashBusy, !trashEntries.isEmpty else { return }
+        trashBusy = true
+        trashProgress = "正在清空 0/\(trashEntries.count)"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = TrashStore.shared.emptyDetailed { done, total in
+                Task { @MainActor in self.trashProgress = "正在清空 \(done)/\(total)" }
+            }
+            Task { @MainActor in
+                self.trashBusy = false
+                self.trashProgress = ""
+                self.lastBatch = []
+                self.refreshTrash()
+                if res.failed.isEmpty {
+                    self.toast = "已清空 \(res.ok) 项 · 释放 \(ByteFmt.string(res.freed))"
+                } else {
+                    let why = res.failed.first.map { "\($0.0)：\($0.1)" } ?? ""
+                    self.toast = "清空 \(res.ok) 项，\(res.failed.count) 项失败 — \(why)"
+                }
+                self.clearToastLater(6)
+            }
+        }
     }
 
     func restore(_ entry: TrashEntry) {
-        let ok = TrashStore.shared.restore(entry)
-        if ok { ScanCache.clear() }
+        guard !trashBusy else { return }
+        trashBusy = true
+        trashProgress = "正在恢复 \(entry.name.prefix(8))…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = TrashStore.shared.restoreDetailed(entry)
+            Task { @MainActor in
+                self.trashBusy = false
+                self.trashProgress = ""
+                if r.ok { ScanCache.clear() }
+                self.refreshTrash()
+                self.toast = r.message
+                self.clearToastLater(r.ok ? 3 : 8)
+            }
+        }
+    }
+
+    func dropTrashEntry(_ entry: TrashEntry) {
+        TrashStore.shared.dropEntry(entry)
         refreshTrash()
-        toast = ok ? "已恢复 \(entry.name)" : "恢复失败：\(entry.name)"
+        toast = "已移除记录"
         clearToastLater()
     }
 

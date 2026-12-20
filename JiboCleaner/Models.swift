@@ -340,31 +340,109 @@ final class TrashStore {
         return (moved, failed, bytes)
     }
 
-    @discardableResult
-    func restore(_ entry: TrashEntry) -> Bool {
-        let parent = (entry.original as NSString).deletingLastPathComponent
-        try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        if (try? fm.moveItem(atPath: entry.trashed, toPath: entry.original)) == nil { return false }
-        entries.removeAll { $0.trashed == entry.trashed }
-        persist()
-        return true
+    /// 把 NSError 翻成一句人话，UI 直接显示，别再吞掉
+    static func reason(_ error: Error) -> String {
+        let e = error as NSError
+        let head: String
+        switch (e.domain, e.code) {
+        case (NSCocoaErrorDomain, NSFileNoSuchFileError): head = "文件已不存在"
+        case (NSCocoaErrorDomain, NSFileWriteNoPermissionError): head = "没有写入权限"
+        case (NSCocoaErrorDomain, NSFileWriteFileExistsError): head = "目标位置已被占用"
+        case (NSCocoaErrorDomain, NSFileReadNoPermissionError): head = "没有读取权限"
+        default: head = e.localizedDescription
+        }
+        return "\(head)（\(e.domain) \(e.code)）"
     }
 
-    @discardableResult
-    func empty() -> Int64 {
-        let freed = totalBytes
-        try? fm.removeItem(atPath: base)
-        entries = []
-        return freed
+    /// 恢复：失败必须带原因回传。原位置不可写时退到文稿区，绝不让用户点了没反应。
+    func restoreDetailed(_ entry: TrashEntry) -> (ok: Bool, message: String) {
+        guard fm.fileExists(atPath: entry.trashed) else {
+            return (false, "回收站里已经没有这个文件了，点右侧「移除记录」清掉它")
+        }
+        let parent = (entry.original as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+
+        if fm.fileExists(atPath: entry.original) {
+            return (false, "原位置已存在同名项，未覆盖（\(entry.original)）")
+        }
+        do {
+            try fm.moveItem(atPath: entry.trashed, toPath: entry.original)
+            removeEntry(entry)
+            return (true, "已恢复到 \(entry.original)")
+        } catch {
+            let first = Self.reason(error)
+            // 原位置（如 Containers/Data/Application）证书或容器服务拒绝写入时，退到可写的文稿区
+            let fallback = "/private/var/mobile/Documents/JiboCleaner-恢复"
+            try? fm.createDirectory(atPath: fallback, withIntermediateDirectories: true)
+            let dest = fallback + "/" + ((entry.original as NSString).lastPathComponent)
+            if !fm.fileExists(atPath: dest) {
+                do {
+                    try fm.moveItem(atPath: entry.trashed, toPath: dest)
+                    removeEntry(entry)
+                    return (true, "原位置写不进去（\(first)），已放到 \(dest)")
+                } catch {
+                    return (false, "恢复失败：\(first)；备用位置也失败：\(Self.reason(error))")
+                }
+            }
+            return (false, "恢复失败：\(first)")
+        }
     }
+
+    private func removeEntry(_ entry: TrashEntry) {
+        entries.removeAll { $0.trashed == entry.trashed }
+        persist()
+    }
+
+    /// 只从列表里去掉这条记录（文件已经在别处被清掉时用）
+    func dropEntry(_ entry: TrashEntry) {
+        removeEntry(entry)
+    }
+
+    /// 清空：逐条删，删成功才从索引移除。失败项留下并把原因带回去。
+    func emptyDetailed(onProgress: ((Int, Int) -> Void)? = nil) -> (freed: Int64, ok: Int, failed: [(String, String)]) {
+        var freed: Int64 = 0
+        var okCount = 0
+        var failed: [(String, String)] = []
+        let total = entries.count
+        for (i, e) in entries.enumerated() {
+            onProgress?(i, total)
+            if !fm.fileExists(atPath: e.trashed) {
+                // 文件本来就不在了：直接清记录，不占空间也不算失败
+                removedSilently.append(e)
+                continue
+            }
+            do {
+                try fm.removeItem(atPath: e.trashed)
+                freed += e.size
+                okCount += 1
+                removedSilently.append(e)
+            } catch {
+                failed.append((e.name, Self.reason(error)))
+            }
+        }
+        let dropped = Set(removedSilently.map { $0.trashed })
+        entries.removeAll { dropped.contains($0.trashed) }
+        removedSilently = []
+        persist()
+        // 索引里没有条目了，顺手把空目录删掉（失败无所谓）
+        if entries.isEmpty { try? fm.removeItem(atPath: base) }
+        return (freed, okCount, failed)
+    }
+    private var removedSilently: [TrashEntry] = []
 
     /// 超过 7 天自动清掉，避免回收站自己变成新的垃圾
     func purgeOld(days: Int = 7) {
         let cut = Date().addingTimeInterval(-Double(days) * 86400)
         let old = entries.filter { $0.date < cut }
         guard !old.isEmpty else { return }
-        for e in old { try? fm.removeItem(atPath: e.trashed) }
-        entries.removeAll { $0.date < cut }
+        var keep: [TrashEntry] = []
+        for e in old {
+            if !fm.fileExists(atPath: e.trashed) { continue }        // 文件已没了，只清记录
+            do { try fm.removeItem(atPath: e.trashed) }
+            catch { keep.append(e) }                                  // 删不掉就留着，下次再试
+        }
+        let keptKeys = Set(keep.map { $0.trashed })
+        entries.removeAll { $0.date < cut && !keptKeys.contains($0.trashed) }
         persist()
     }
 }

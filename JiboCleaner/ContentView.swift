@@ -1015,10 +1015,24 @@ struct TrashView: View {
                                 Spacer()
                                 Button("全部清空") { vm.emptyTrash() }
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Theme.danger)
+                                    .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.danger)
+                                    .disabled(vm.trashBusy)
                             }
                             .padding(12)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+
+                            if vm.trashBusy {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .scaleEffect(0.7)
+                                    Text(vm.trashProgress)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.accent)
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+                            }
 
                             ForEach(vm.trashEntries) { e in
                                 HStack(spacing: 10) {
@@ -1036,9 +1050,20 @@ struct TrashView: View {
                                             .foregroundStyle(Theme.accent)
                                     }
                                     Spacer()
-                                    Button("恢复") { vm.restore(e) }
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Theme.accent2)
+                                    VStack(spacing: 8) {
+                                        Button("恢复") { vm.restore(e) }
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.accent2)
+                                            .disabled(vm.trashBusy)
+                                        Button("彻底删除") { vm.deleteTrashEntry(e) }
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.danger)
+                                            .disabled(vm.trashBusy)
+                                        Button("移除记录") { vm.dropTrashEntry(e) }
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Theme.sub)
+                                            .disabled(vm.trashBusy)
+                                    }
                                 }
                                 .padding(12)
                                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
