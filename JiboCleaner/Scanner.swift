@@ -17,6 +17,8 @@ final class ScanEngine: @unchecked Sendable {
     private static let cacheDirNames: Set<String> = ["Caches", "cache", "caches", "tmp", "Temp", "temp", "CodeCache", "GPUCache", "ShaderCache", "CachedData", "image_cache", "ImageCache", "SDWebImageCache", "Kingfisher", "YYCache", "AFNetworking"]
     /// 重复文件不参与的类型：成品包、二进制、配置
     private static let dupSkipExts: Set<String> = ["ipa", "deb", "dylib", "plist", "app", "framework", "dmg", "zip"]
+    /// 大文件榜门槛：低于这个值不值得单独列一条
+    static let bigFileThreshold: Int64 = 300 * 1024 * 1024
     /// 超过 800MB 的单文件不进重复比对：读它一次就要几十秒，收益极低
     static let dupMaxFileSize: Int64 = 800 * 1024 * 1024
     /// 照片/视频/录音/系统日志这些目录里的同尺寸大文件极多，哈希代价高且误报多，直接排除
@@ -77,6 +79,7 @@ final class ScanEngine: @unchecked Sendable {
     /// 重复分析的真实进度（字节），驱动进度条 78%→97% 段
     private var dupTotal: Int64 = 1
     private var dupDone: Int64 = 0
+    private var bigFileCount = 0
     /// 内存接近上限时提前收工，宁可少几组重复也不让进程被杀
     private(set) var trimmedByMemory = false
 
@@ -236,6 +239,13 @@ final class ScanEngine: @unchecked Sendable {
                     emit(progress, phase: "全盘扫描", currentPath: path)
                 }
             }
+        } else if size >= ScanEngine.bigFileThreshold,
+                  bigFileCount < 300,
+                  ScanEngine.isUserWritable(path) {
+            bigFileCount += 1
+            record(ScanItem(path: path, size: size, kind: .bigFile, mtime: mtime,
+                            displayName: name,
+                            subtitle: "单个 \(ByteFmt.string(size)) 的大文件"))
         } else if config.detectDuplicates, size >= 2 * 1024 * 1024,
                   size <= ScanEngine.dupMaxFileSize,
                   dupCandidates.count < 12000, ScanEngine.isUserWritable(path) {
@@ -484,17 +494,25 @@ final class ScanEngine: @unchecked Sendable {
                     if isCancelledNow || !pauseGate() { return }
                     if footprintMB() > memoryCeilingMB { trimmedByMemory = true; break }
                     if hashed > budget { break }
-                    let h: String? = autoreleasepool { hashFile(c.path, limit: nil) }
+                    let ck = HashCache.key(path: c.path, size: c.size, mtime: c.mtime)
+                    var cached = false
+                    var h: String? = HashCache.get(ck)
+                    if h != nil { cached = true }
+                    if h == nil {
+                        h = autoreleasepool { hashFile(c.path, limit: nil) }
+                        if let v = h { HashCache.put(ck, v) }
+                    }
                     dupDone += c.size
                     if let h = h {
                         exact[h, default: []].append(c)
-                        hashed += size
+                        if !cached { hashed += size }
                     }
                     emit(progress, phase: "比对重复文件",
                          currentPath: c.name,
                          fraction: dupFraction())
                 }
-                if trimmedByMemory { break }
+                HashCache.flush()
+        if trimmedByMemory { break }
                 for same in exact.values where same.count > 1 {
                     guard let keep = same.max(by: { $0.mtime < $1.mtime }) else { continue }
                     let keepName = (keep.path as NSString).lastPathComponent
@@ -512,6 +530,7 @@ final class ScanEngine: @unchecked Sendable {
                  currentPath: "已比对 \(hashed / 1048576) MB",
                  fraction: dupFraction(), force: true)
         }
+        HashCache.flush()
         if trimmedByMemory {
             emit(progress, phase: "重复分析已提前收工", currentPath: "内存接近上限，先出结果",
                  fraction: dupFraction(), force: true)

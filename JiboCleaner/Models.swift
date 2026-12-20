@@ -15,6 +15,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     case temp     = "临时文件"
     case junk     = "垃圾文件"
     case dup      = "重复文件"
+    case bigFile  = "大文件"
     case empty    = "空文件"
 
     var id: String { rawValue }
@@ -33,6 +34,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .temp: return "clock.arrow.circlepath"
         case .junk: return "trash.fill"
         case .dup: return "doc.on.doc.fill"
+        case .bigFile: return "arrow.up.right.square.fill"
         case .empty: return "square.dashed"
         }
     }
@@ -51,6 +53,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .temp: return "14B8A6"
         case .junk: return "6B7280"
         case .dup: return "EC4899"
+        case .bigFile: return "84CC16"
         case .empty: return "9CA3AF"
         }
     }
@@ -59,7 +62,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     var defaultSelected: Bool {
         switch self {
         case .temp, .junk, .empty, .orphan, .zombie, .apt: return true
-        case .ipa, .deb, .appCache, .sysCache, .log, .dup: return false
+        case .ipa, .deb, .appCache, .sysCache, .log, .dup, .bigFile: return false
         // 插件残留靠名称推断，可能误判（有的插件 dylib 与 bundle 不同名），一律不默认勾选
         case .pluginResidue: return false
         }
@@ -79,6 +82,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .temp: return "tmp/ 下的临时文件，进程退出即失效。"
         case .junk: return ".DS_Store、.pyc、.o、.orig 等编译与编辑器残留。"
         case .dup: return "内容完全相同的多份副本，同组只保留最新一份。"
+        case .bigFile: return "单个文件超过 300MB 且不属于上面任何类别。占用的大头往往在这里，默认不勾，看清路径再删。"
         case .empty: return "0 字节文件。"
         }
     }
@@ -489,4 +493,61 @@ struct ScanProgress {
         guard total > 0 else { return 0 }
         return min(1, Double(visitedDirs) / total)
     }
+}
+
+
+// MARK: - 重复文件哈希缓存（只对全量 SHA256 缓存，二次扫描省掉重复读盘）
+enum HashCache {
+    private struct Entry: Codable { var h: String; var t: Double }
+    private struct Store: Codable { var version: Int; var entries: [String: Entry] }
+
+    private static let base = "/private/var/mobile/Library/JiboCleaner"
+    private static var fileURL: URL { URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("hash-cache.json") }
+    private static let ttl: Double = 30 * 86400
+
+    private static var table: [String: String]? = nil
+    private static var dirty = false
+    private static var touched: [String: Double] = [:]
+
+    static func key(path: String, size: Int64, mtime: Date) -> String {
+        "\(path)|\(size)|\(Int(mtime.timeIntervalSince1970))"
+    }
+
+    private static func load() -> [String: String] {
+        if let t = table { return t }
+        var out: [String: String] = [:]
+        if let d = try? Data(contentsOf: fileURL),
+           let st = try? JSONDecoder().decode(Store.self, from: d) {
+            let now = Date().timeIntervalSince1970
+            for (k, v) in st.entries where now - v.t < ttl { out[k] = v.h }
+        }
+        table = out
+        return out
+    }
+
+    static func get(_ key: String) -> String? { load()[key] }
+
+    static func put(_ key: String, _ hash: String) {
+        _ = load()
+        table?[key] = hash
+        touched[key] = Date().timeIntervalSince1970
+        dirty = true
+    }
+
+    static func flush() {
+        guard dirty, let t = table else { return }
+        let now = Date().timeIntervalSince1970
+        var entries: [String: Entry] = [:]
+        for (k, h) in t {
+            entries[k] = Entry(h: h, t: touched[k] ?? now)
+        }
+        let st = Store(version: 1, entries: entries)
+        guard let d = try? JSONEncoder().encode(st) else { return }
+        try? FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
+        try? d.write(to: fileURL, options: .atomic)
+        dirty = false
+    }
+
+    static var count: Int { load().count }
+    static func clear() { table = [:]; dirty = true; flush() }
 }

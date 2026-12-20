@@ -1078,6 +1078,7 @@ extension ItemKind {
         case .temp: return "临时"
         case .junk: return "垃圾"
         case .dup: return "重复"
+        case .bigFile: return "大文件"
         case .empty: return "空文件"
         }
     }
