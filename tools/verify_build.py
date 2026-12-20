@@ -22,8 +22,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-BUILD_MARKER = b"JIBOCLEANER-1.2.1-FULLDISK-BACKGROUND"
-CAP_MARKER = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish"
+BUILD_MARKER = b"JIBOCLEANER-1.2.2-FULLDISK-BACKGROUND"
+CAP_MARKER = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish,plugin-residue,report-inapp"
 
 # 字符串字面量：全盘根 + 关键路径
 REQUIRED_STRINGS = [
@@ -90,7 +90,7 @@ def read_ar(blob: bytes) -> dict:
 
 
 def main() -> None:
-    version = sys.argv[1] if len(sys.argv) > 1 else "1.2.1"
+    version = sys.argv[1] if len(sys.argv) > 1 else "1.2.2"
     ipa = Path(f"JiboCleaner_{version}.ipa")
     tipa = Path(f"JiboCleaner_{version}.tipa")
     deb = Path(f"JiboCleaner_{version}_rootless.deb")

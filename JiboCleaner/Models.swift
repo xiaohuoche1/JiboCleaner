@@ -7,6 +7,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     case deb      = "DEB 插件包"
     case orphan   = "孤儿容器"
     case zombie   = "残留插件配置"
+    case pluginResidue = "插件残留文件"
     case apt      = "dpkg 缓存"
     case appCache = "App 缓存"
     case sysCache = "系统缓存"
@@ -24,6 +25,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .deb: return "puzzlepiece.extension.fill"
         case .orphan: return "person.crop.circle.badge.questionmark"
         case .zombie: return "bandage.fill"
+        case .pluginResidue: return "puzzlepiece"
         case .apt: return "tray.full.fill"
         case .appCache: return "internaldrive.fill"
         case .sysCache: return "gearshape.2.fill"
@@ -41,6 +43,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .deb: return "A855F7"
         case .orphan: return "F97316"
         case .zombie: return "EAB308"
+        case .pluginResidue: return "F97316"
         case .apt: return "06B6D4"
         case .appCache: return "F59E0B"
         case .sysCache: return "0EA5E9"
@@ -57,6 +60,8 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .temp, .junk, .empty, .orphan, .zombie, .apt: return true
         case .ipa, .deb, .appCache, .sysCache, .log, .dup: return false
+        // 插件残留靠名称推断，可能误判（有的插件 dylib 与 bundle 不同名），一律不默认勾选
+        case .pluginResidue: return false
         }
     }
 
@@ -66,6 +71,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .deb: return "已装/备用的插件包，删了要从源重下。只列不选。"
         case .orphan: return "App 已卸载，数据容器还留着，整只删掉即可回收空间。"
         case .zombie: return "插件 dylib 已不存在，只剩过滤器 plist 留在 DynamicLibraries 里。"
+        case .pluginResidue: return "孤立 dylib（没有滤镜 plist，不会被加载）、残留设置面板、失效设置入口。按名称推断，删前请确认插件确已卸载。"
         case .apt: return "apt 下载的 deb 缓存与软件源索引，源里随时能重下。"
         case .appCache: return "App 的 Library/Caches，删了 App 会自己重建。"
         case .sysCache: return "系统与用户缓存目录，重启后重建。"

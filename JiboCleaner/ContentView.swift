@@ -41,7 +41,6 @@ struct ContentView: View {
     @State private var kindActive = false
     @State private var groupActive = false
     @State private var showTrash = false
-    @State private var shareItem: ShareItem?
 
     var body: some View {
         NavigationView {
@@ -422,8 +421,8 @@ struct ContentView: View {
             .padding(.bottom, 110)
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
-        .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.url])
+        .sheet(isPresented: $vm.showReport) {
+            ReportView(text: vm.reportText ?? "", path: vm.reportPath)
         }
         .overlay(alignment: .top) {
             if let t = vm.toast {
@@ -638,11 +637,7 @@ struct ContentView: View {
     // MARK: 底部操作条
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            Button {
-                if vm.exportReport() != nil, let url = vm.shareURL {
-                    shareItem = ShareItem(url: url)
-                }
-            } label: {
+            Button { vm.exportReport() } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.sub)
@@ -706,20 +701,53 @@ struct ContentView: View {
 }
 
 // MARK: - 分类行
-// MARK: - 系统分享面板（导出报告用）
-struct ShareItem: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
+// MARK: - 扫描报告预览（复制全文即可发出去，不依赖系统分享服务）
+struct ReportView: View {
+    let text: String
+    let path: String
+    @Environment(\.presentationMode) private var presentation
+    @State private var copied = false
 
-struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    ScrollView {
+                        Text(text)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.sub)
+                        Text("已保存到 App 的 Documents")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.sub)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                }
+            }
+            .navigationBarTitle("扫描报告", displayMode: .inline)
+            .navigationBarItems(
+                leading: Button("关闭") { presentation.wrappedValue.dismiss() }
+                    .foregroundStyle(Theme.sub),
+                trailing: Button(copied ? "已复制" : "复制全文") {
+                    UIPasteboard.general.string = text
+                    copied = true
+                }
+                .foregroundStyle(Theme.accent)
+            )
+        }
+        .navigationViewStyle(.stack)
+        .preferredColorScheme(.dark)
     }
-
-    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - 氛围小动物：扫地小猫
@@ -1042,6 +1070,7 @@ extension ItemKind {
         case .deb: return "DEB"
         case .orphan: return "孤儿容器"
         case .zombie: return "残留插件"
+        case .pluginResidue: return "插件残留"
         case .apt: return "dpkg"
         case .appCache: return "App 缓存"
         case .sysCache: return "系统缓存"

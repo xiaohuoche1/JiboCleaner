@@ -266,6 +266,7 @@ final class ScanEngine: @unchecked Sendable {
     private func preflight() {
         loadInstalledApps()
         loadZombieTweaks()
+        loadStrayPluginArtifacts()
         collectAptCaches()
     }
 
@@ -313,6 +314,102 @@ final class ScanEngine: @unchecked Sendable {
                                 mtime: mtime,
                                 displayName: name,
                                 subtitle: "dylib 已不存在"))
+            }
+        }
+    }
+
+    /// 插件残留的第二、三类：dylib 还在但没人调用它；设置面板还挂在系统设置里但插件本体已经没了
+    private func loadStrayPluginArtifacts() {
+        var dlDirs = ["/Library/MobileSubstrate/DynamicLibraries", "/var/jb/Library/MobileSubstrate/DynamicLibraries"]
+        if let jb = ScanEngine.jbRoot { dlDirs.append(jb + "/Library/MobileSubstrate/DynamicLibraries") }
+        var dlSet = Set(dlDirs)
+
+        // 先把所有 .dylib / .plist 的基名收齐
+        var dylibStems = Set<String>()
+        var plistStems = Set<String>()
+        for dir in dlSet {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names {
+                let low = n.lowercased()
+                if low.hasSuffix(".dylib") { dylibStems.insert(String(low.dropLast(6))) }
+                if low.hasSuffix(".plist") { plistStems.insert(String(low.dropLast(6))) }
+            }
+        }
+
+        // 核心库绝不参与残留判定：误删会直接让所有插件失效
+        let coreHints = ["substrate", "hooker", "ellekit", "rocketbootstrap", "cydia",
+                         "preferenceloader", "libjailbreak", "libkrw", "sandbox"]
+
+        // 孤立 dylib：没有同名滤镜 plist，MobileSubstrate 根本不会加载它
+        for dir in dlSet {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names where n.lowercased().hasSuffix(".dylib") {
+                let stem = String(n.lowercased().dropLast(6))
+                guard !plistStems.contains(stem) else { continue }
+                guard !coreHints.contains(where: { stem.contains($0) }) else { continue }
+                let full = dir + "/" + n
+                let attrs = try? fm.attributesOfItem(atPath: full)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                guard size > 0 else { continue }
+                record(ScanItem(path: ScanEngine.virtualJB(full),
+                                size: size,
+                                kind: .pluginResidue,
+                                mtime: (attrs?[.modificationDate] as? Date) ?? Date(),
+                                displayName: n,
+                                subtitle: "孤立 dylib · 没有滤波器 plist，不会被加载"))
+            }
+        }
+
+        // 残留 PreferenceBundle：插件设置面板
+        var pbDirs = ["/Library/PreferenceBundles", "/var/jb/Library/PreferenceBundles"]
+        if let jb = ScanEngine.jbRoot { pbDirs.append(jb + "/Library/PreferenceBundles") }
+        var liveBundles = Set<String>()
+        for dir in Set(pbDirs) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names where n.lowercased().hasSuffix(".bundle") {
+                liveBundles.insert(String(n.lowercased().dropLast(7)))
+            }
+        }
+        for dir in Set(pbDirs) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names where n.lowercased().hasSuffix(".bundle") {
+                let stem = String(n.lowercased().dropLast(7))
+                // 有 dylib 就说明插件本体还在，别动它的设置面板
+                guard !dylibStems.contains(stem) else { continue }
+                let full = dir + "/" + n
+                guard let size = dirSize(full), size > 0 else { continue }
+                let mtime = ((try? fm.attributesOfItem(atPath: full))?[.modificationDate] as? Date) ?? Date()
+                record(ScanItem(path: ScanEngine.virtualJB(full),
+                                size: size,
+                                kind: .pluginResidue,
+                                mtime: mtime,
+                                displayName: n,
+                                subtitle: "残留设置面板 · 对应插件 dylib 已不存在"))
+            }
+        }
+
+        // 失效的 PreferenceLoader 条目：指向一个已经不存在的设置面板，设置里点开就是白页
+        var plDirs = ["/Library/PreferenceLoader/Preferences", "/var/jb/Library/PreferenceLoader/Preferences"]
+        if let jb = ScanEngine.jbRoot { plDirs.append(jb + "/Library/PreferenceLoader/Preferences") }
+        for dir in Set(plDirs) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names where n.lowercased().hasSuffix(".plist") {
+                let full = dir + "/" + n
+                guard let d = try? Data(contentsOf: URL(fileURLWithPath: full), options: .mappedIfSafe),
+                      let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any] else { continue }
+                var target = ""
+                if let entry = pl["entry"] as? [String: Any], let b = entry["bundle"] as? String { target = b }
+                if target.isEmpty, let b = pl["bundle"] as? String { target = b }
+                guard !target.isEmpty else { continue }
+                let stem = ((target as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+                guard !liveBundles.contains(stem) else { continue }
+                let size = ((try? fm.attributesOfItem(atPath: full))?[.size] as? NSNumber)?.int64Value ?? 0
+                record(ScanItem(path: ScanEngine.virtualJB(full),
+                                size: size,
+                                kind: .pluginResidue,
+                                mtime: ((try? fm.attributesOfItem(atPath: full))?[.modificationDate] as? Date) ?? Date(),
+                                displayName: n,
+                                subtitle: "失效设置入口 · 指向的面板 \(target) 不存在"))
             }
         }
     }
@@ -692,6 +789,8 @@ final class ScanEngine: @unchecked Sendable {
             return isContainerRoot(p)
         case .zombie:
             return p.hasSuffix(".plist")
+        case .pluginResidue:
+            return p.hasSuffix(".plist") || p.hasSuffix(".dylib") || p.contains(".bundle")
         case .apt:
             return p.contains("/var/cache/apt/") || p.contains("/var/lib/apt/lists")
         default:

@@ -30,8 +30,10 @@ final class ScanViewModel: ObservableObject {
     /// 当前展示的是不是缓存结果，以及缓存产生时间
     @Published private(set) var isCached = false
     @Published private(set) var cachedAt: Date?
-    /// 导出报告后待分享的文件
-    @Published var shareURL: URL?
+    /// 导出报告：报告正文 + 文件路径（应用内预览，不依赖系统分享面板）
+    @Published var reportText: String?
+    @Published var showReport = false
+    @Published private(set) var reportPath: String = ""
 
     private var task: Task<Void, Never>?
     private var engine: ScanEngine?
@@ -382,13 +384,15 @@ final class ScanViewModel: ObservableObject {
         let url = dir.appendingPathComponent(name)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
-            shareURL = url
-            return url
         } catch {
             toast = "导出失败：\(error.localizedDescription)"
             clearToastLater()
             return nil
         }
+        reportText = text
+        reportPath = url.path
+        showReport = true
+        return url
     }
 
     private static let fmt: DateFormatter = {
