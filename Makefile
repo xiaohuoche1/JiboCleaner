@@ -56,3 +56,18 @@ before-package::
 		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/postrm" 2>/dev/null || true; \
 		echo "layout/DEBIAN 维护脚本权限已纠正为 0755"; \
 	fi
+
+# 打包前：给 staged .app 注入 entitlements（全盘读取所需），并纠正维护脚本权限
+before-package::
+	@if [ -d "$(THEOS_STAGING_DIR)/Applications/JiboCleaner.app" ]; then \
+		ldid -S"$(CURDIR)/JiboCleaner/JiboCleaner.entitlements" \
+			"$(THEOS_STAGING_DIR)/Applications/JiboCleaner.app/JiboCleaner"; \
+		echo "ldid 注入 entitlements 完成"; \
+	else \
+		echo "警告：staging 目录里没有 JiboCleaner.app，跳过签名"; \
+	fi
+	@if [ -d "$(THEOS_LAYOUT_DIR)/DEBIAN" ]; then \
+		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/postinst" 2>/dev/null || true; \
+		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/prerm" 2>/dev/null || true; \
+		echo "layout/DEBIAN 权限已纠正"; \
+	fi
