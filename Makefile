@@ -42,6 +42,10 @@ JiboCleaner_XCODEFLAGS = \
 	ARCHS=arm64 \
 	ONLY_ACTIVE_ARCH=NO
 
+# 签名必须带 entitlements：Theos 默认只用 ldid 裸签，缺 platform-application /
+# no-sandbox 时装上去是沙盒态，扫不出 /var 全盘。这里把工程里的整份 plist 灌进主二进制。
+JiboCleaner_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/JiboCleaner/JiboCleaner.entitlements
+
 include $(THEOS_MAKE_PATH)/xcodeproj.mk
 
 # 打包前：纠正维护脚本权限（git 不保存可执行位，dpkg 会以 bad permissions 拒绝打包）
