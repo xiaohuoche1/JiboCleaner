@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 import Darwin
+import CoreGraphics
+import ImageIO
 
 // MARK: - 扫描引擎（全盘 · 可暂停 · 可续扫）
 /// 只在后台线程推进；暂停 / 取消只翻转标志位，不跨线程改队列。
@@ -188,6 +190,11 @@ final class ScanEngine: @unchecked Sendable {
             emit(progress, phase: isPausedNow ? "已暂停" : "全盘扫描", currentPath: frame.path)
         }
 
+        if config.detectSimilarPhotos && !isCancelledNow,
+           config.kinds.contains(.similarPhoto) {
+            loadSimilarPhotos(progress: progress)
+        }
+
         if config.detectDuplicates && !isCancelledNow {
             emit(progress, phase: "分析重复文件", currentPath: "", force: true)
             analyzeDuplicates(progress: progress)
@@ -287,6 +294,7 @@ final class ScanEngine: @unchecked Sendable {
     }
 
     private func record(_ item: ScanItem) {
+        if WhitelistStore.shared.contains(item.path) { return }
         found.append(item)
         bytesTotal += item.size
         kindCounts[item.kind, default: 0] += 1
@@ -304,6 +312,7 @@ final class ScanEngine: @unchecked Sendable {
     // MARK: 预检：已装 App / 残留插件 / dpkg 缓存
     private func preflight() {
         loadInstalledApps()
+        loadAppResidue()
         loadZombieTweaks()
         loadStrayPluginArtifacts()
         collectAptCaches()
@@ -491,6 +500,195 @@ final class ScanEngine: @unchecked Sendable {
                         displayName: bid, subtitle: "App 已卸载 · 容器残留")
     }
 
+    // MARK: App 卸载残留（容器之外：偏好文件 / 缓存目录 / 界面状态）
+    /// 判定依据：偏好文件名就是 bundle id，而这个 id 不在已装 App 列表里。
+    /// 系统 App 与插件偏好一律排除，避免把 com.apple.* 或 local.jibo.* 当残留删掉。
+    private func loadAppResidue() {
+        guard config.kinds.contains(.appResidue) else { return }
+
+        func looksLikeAppID(_ raw: String) -> Bool {
+            let low = raw.lowercased()
+            guard low.contains("."), low.count > 5, !low.hasPrefix(".") else { return false }
+            if low.hasPrefix("com.apple.") { return false }          // 系统组件大量用到偏好文件
+            if low.contains("jibo") { return false }                  // 本机插件自己的偏好
+            if low.hasPrefix("group.") { return false }               // App 组共享，映射不到单个 App
+            if low.hasPrefix("com.apple") { return false }
+            return true
+        }
+
+        // 1) 偏好文件：~/Library/Preferences/<bundleid>.plist
+        let prefDirs = ["/private/var/mobile/Library/Preferences"]
+        for dir in prefDirs {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names where n.hasSuffix(".plist") {
+                let bid = String(n.dropLast(6))
+                guard looksLikeAppID(bid), !installedIDs.contains(bid.lowercased()) else { continue }
+                let full = dir + "/" + n
+                guard let attrs = try? fm.attributesOfItem(atPath: full) else { continue }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                record(ScanItem(path: full, size: size, kind: .appResidue,
+                                mtime: (attrs[.modificationDate] as? Date) ?? Date(),
+                                displayName: bid,
+                                subtitle: "App 已卸载 · 只剩偏好文件"))
+            }
+        }
+
+        // 2) 缓存目录：~/Library/Caches/<bundleid>
+        let cacheDirs = ["/private/var/mobile/Library/Caches"]
+        for dir in cacheDirs {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names {
+                guard looksLikeAppID(n), !installedIDs.contains(n.lowercased()) else { continue }
+                let full = dir + "/" + n
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue else { continue }
+                guard let size = dirSize(full), size > 0 else { continue }
+                record(ScanItem(path: full, size: size, kind: .appResidue,
+                                mtime: ((try? fm.attributesOfItem(atPath: full))?[.modificationDate] as? Date) ?? Date(),
+                                displayName: n,
+                                subtitle: "App 已卸载 · 只剩缓存目录"))
+            }
+        }
+
+        // 3) 界面状态：~/Library/Saved Application State/<bundleid>.savedState
+        let stateDir = "/private/var/mobile/Library/Saved Application State"
+        if let names = try? fm.contentsOfDirectory(atPath: stateDir) {
+            for n in names where n.hasSuffix(".savedState") {
+                let bid = String(n.dropLast(11))
+                guard looksLikeAppID(bid), !installedIDs.contains(bid.lowercased()) else { continue }
+                let full = stateDir + "/" + n
+                guard let size = dirSize(full), size > 0 else { continue }
+                record(ScanItem(path: full, size: size, kind: .appResidue,
+                                mtime: ((try? fm.attributesOfItem(atPath: full))?[.modificationDate] as? Date) ?? Date(),
+                                displayName: n,
+                                subtitle: "App 已卸载 · 只剩界面快照状态"))
+            }
+        }
+    }
+
+    // MARK: 相似图片（dHash 9x8，汉明距离聚类）
+    private struct PhotoCand { let path: String; let size: Int64; let mtime: Date; let name: String; let hash: UInt64 }
+
+    private func dHash64(_ path: String) -> UInt64? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let src = CGImageSourceCreateWithURL(url, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 72
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        var buf = [UInt8](repeating: 0, count: 9 * 8)
+        let cs = CGColorSpaceCreateDeviceGray()
+        var h: UInt64 = 0
+        // CGContext 只借用这块内存，绘制必须在闭包内完成，否则指针已失效
+        let ok: Bool = buf.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: 9, height: 8,
+                                      bitsPerComponent: 8, bytesPerRow: 9, space: cs,
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 9, height: 8))
+            let px = raw.bindMemory(to: UInt8.self)
+            var bit: UInt64 = 0
+            for y in 0..<8 {
+                for x in 0..<8 {
+                    if px[y * 9 + x] > px[y * 9 + x + 1] { h |= (UInt64(1) << bit) }
+                    bit += 1
+                }
+            }
+            return true
+        }
+        guard ok else { return nil }
+        return h
+    }
+
+    private func hamming(_ a: UInt64, _ b: UInt64) -> Int {
+        return Int((a ^ b).nonzeroBitCount)
+    }
+
+    private func loadSimilarPhotos(progress: (ScanProgress) -> Void) {
+        let fmr = fm
+        let roots = ["/private/var/mobile/Media/DCIM"]
+        let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif"]
+        let minSize: Int64 = 200 * 1024
+        let maxFiles = 2500
+
+        var paths: [String] = []
+        var stack = roots
+        while let dir = stack.popLast(), paths.count < maxFiles {
+            guard let names = try? fmr.contentsOfDirectory(atPath: dir) else { continue }
+            for n in names {
+                if isCancelledNow || !pauseGate() { return }
+                let full = dir + "/" + n
+                guard let attrs = try? fmr.attributesOfItem(atPath: full) else { continue }
+                if (attrs[.type] as? FileAttributeType) == .typeDirectory {
+                    if stack.count < 64 { stack.append(full) }
+                    continue
+                }
+                let ext = (n.lowercased() as NSString).pathExtension
+                guard exts.contains(ext) else { continue }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                guard size >= minSize else { continue }
+                paths.append(full)
+                if paths.count >= maxFiles { break }
+            }
+        }
+        guard paths.count > 1 else { return }
+
+        emit(progress, phase: "分析相似图片", currentPath: "0 / \(paths.count)", absolute: 0.72, force: true)
+
+        var cands: [PhotoCand] = []
+        for (i, p) in paths.enumerated() {
+            if isCancelledNow || !pauseGate() { return }
+            if i % 100 == 0 {
+                if footprintMB() > 800 { break }
+                emit(progress, phase: "分析相似图片",
+                     currentPath: "\(i) / \(paths.count)",
+                     absolute: 0.72 + 0.08 * (Double(i) / Double(max(1, paths.count))))
+            }
+            autoreleasepool {
+                guard let h = dHash64(p),
+                      let attrs = try? fmr.attributesOfItem(atPath: p) else { return }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                cands.append(PhotoCand(path: p, size: size,
+                                       mtime: (attrs[.modificationDate] as? Date) ?? Date(),
+                                       name: (p as NSString).lastPathComponent, hash: h))
+            }
+        }
+        guard cands.count > 1 else { return }
+
+        // 聚类：与簇代表图汉明距离 ≤ 6 视为同一画面
+        var clusters: [[PhotoCand]] = []
+        for c in cands {
+            var placed = false
+            for idx in clusters.indices {
+                if hamming(clusters[idx][0].hash, c.hash) <= 6 {
+                    clusters[idx].append(c)
+                    placed = true
+                    break
+                }
+            }
+            if !placed { clusters.append([c]) }
+        }
+
+        emit(progress, phase: "归集相似图片", currentPath: "", absolute: 0.80, force: true)
+        var groups = 0
+        for cl in clusters where cl.count > 1 {
+            // 保留：尺寸最大者，同尺寸保留最新
+            guard let keep = cl.max(by: { a, b in
+                a.size == b.size ? a.mtime < b.mtime : a.size < b.size
+            }) else { continue }
+            groups += 1
+            for c in cl where c.path != keep.path {
+                record(ScanItem(path: c.path, size: c.size, kind: .similarPhoto, mtime: c.mtime,
+                                displayName: c.name,
+                                subtitle: "与 \(keep.name) 画面相似 · 保留 \(ByteFmt.string(keep.size)) 那张"))
+            }
+        }
+        emit(progress, phase: "相似图片完成", currentPath: "共 \(groups) 组",
+             absolute: 0.82, force: true)
+    }
+
     // MARK: 重复文件
     private func analyzeDuplicates(progress: (ScanProgress) -> Void) {
         guard dupCandidates.count > 1 else { return }
@@ -604,16 +802,19 @@ final class ScanEngine: @unchecked Sendable {
                       phase: String,
                       currentPath: String,
                       fraction: Double? = nil,
+                      absolute: Double? = nil,
                       force: Bool = false) {
         let now = Date().timeIntervalSince1970
         if !force && now - lastEmit < 0.25 { return }
         lastEmit = now
         // 阶段权重：遍历 0→78%，重复比对 78→97%，归组收尾到 100%
         let overall: Double
-        if let f = fraction {
-            overall = 0.78 + 0.19 * f
+        if let a = absolute {
+            overall = a
+        } else if let f = fraction {
+            overall = 0.85 + 0.13 * f
         } else {
-            overall = 0.02 + 0.76 * rawWalkFraction()
+            overall = 0.02 + 0.70 * rawWalkFraction()
         }
         progress(ScanProgress(phase: phase,
                               scanned: found.count,
@@ -839,6 +1040,17 @@ final class ScanEngine: @unchecked Sendable {
             return p.hasSuffix(".plist")
         case .pluginResidue:
             return p.hasSuffix(".plist") || p.hasSuffix(".dylib") || p.contains(".bundle")
+        case .appResidue:
+            // 只允许这三类位置，且必须在用户域内，绝不碰系统 / 越狱根
+            guard p.hasPrefix("/private/var/mobile/library/") else { return false }
+            return p.hasPrefix("/private/var/mobile/library/preferences/")
+                || p.hasPrefix("/private/var/mobile/library/caches/")
+                || p.hasPrefix("/private/var/mobile/library/saved application state/")
+        case .similarPhoto:
+            // 相册原图：只按扩展名白名单放开，路径必须在 DCIM 内
+            guard p.hasPrefix("/private/var/mobile/media/dcim/") else { return false }
+            let ext = (p as NSString).pathExtension
+            return ["jpg", "jpeg", "png", "heic", "heif"].contains(ext)
         case .apt:
             return p.contains("/var/cache/apt/") || p.contains("/var/lib/apt/lists")
         default:

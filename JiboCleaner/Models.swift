@@ -8,6 +8,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     case orphan   = "孤儿容器"
     case zombie   = "残留插件配置"
     case pluginResidue = "插件残留文件"
+    case appResidue = "App 卸载残留"
     case apt      = "dpkg 缓存"
     case appCache = "App 缓存"
     case sysCache = "系统缓存"
@@ -16,6 +17,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     case junk     = "垃圾文件"
     case dup      = "重复文件"
     case bigFile  = "大文件"
+    case similarPhoto = "相似图片"
     case empty    = "空文件"
 
     var id: String { rawValue }
@@ -27,6 +29,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .orphan: return "person.crop.circle.badge.questionmark"
         case .zombie: return "bandage.fill"
         case .pluginResidue: return "puzzlepiece"
+        case .appResidue: return "app.badge"
         case .apt: return "tray.full.fill"
         case .appCache: return "internaldrive.fill"
         case .sysCache: return "gearshape.2.fill"
@@ -35,6 +38,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .junk: return "trash.fill"
         case .dup: return "doc.on.doc.fill"
         case .bigFile: return "arrow.up.right.square.fill"
+        case .similarPhoto: return "photo.on.rectangle.angled"
         case .empty: return "square.dashed"
         }
     }
@@ -46,6 +50,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .orphan: return "F97316"
         case .zombie: return "EAB308"
         case .pluginResidue: return "F97316"
+        case .appResidue: return "A78BFA"
         case .apt: return "06B6D4"
         case .appCache: return "F59E0B"
         case .sysCache: return "0EA5E9"
@@ -54,6 +59,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .junk: return "6B7280"
         case .dup: return "EC4899"
         case .bigFile: return "84CC16"
+        case .similarPhoto: return "38BDF8"
         case .empty: return "9CA3AF"
         }
     }
@@ -63,6 +69,7 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .temp, .junk, .empty, .orphan, .zombie, .apt: return true
         case .ipa, .deb, .appCache, .sysCache, .log, .dup, .bigFile: return false
+        case .appResidue, .similarPhoto: return false
         // 插件残留靠名称推断，可能误判（有的插件 dylib 与 bundle 不同名），一律不默认勾选
         case .pluginResidue: return false
         }
@@ -83,6 +90,8 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         case .junk: return ".DS_Store、.pyc、.o、.orig 等编译与编辑器残留。"
         case .dup: return "内容完全相同的多份副本，同组只保留最新一份。"
         case .bigFile: return "单个文件超过 300MB 且不属于上面任何类别。占用的大头往往在这里，默认不勾，看清路径再删。"
+        case .appResidue: return "App 已卸载，但偏好文件 / 缓存目录 / 界面状态还留着。系统 App（com.apple.*）不会列入。"
+        case .similarPhoto: return "画面几乎相同的照片（连拍、重复保存、截图与转发留档），按相似度归组，同组保留最大最新的一张。删后相册里会留空位（照片库索引仍在），确认真不需要再删。"
         case .empty: return "0 字节文件。"
         }
     }
@@ -229,9 +238,12 @@ struct ScanConfig {
     var minSize: Int64 = 0
     var maxDepth: Int = 24
     var detectDuplicates: Bool = true
+    /// 相似图片比对（只在全盘档开启，要读相册缩略图）
+    var detectSimilarPhotos: Bool = false
 
     static var `default`: ScanConfig {
-        ScanConfig(roots: ["/"], kinds: Set(ItemKind.allCases), maxDepth: 24)
+        ScanConfig(roots: ["/"], kinds: Set(ItemKind.allCases), maxDepth: 24,
+                   detectSimilarPhotos: true)
     }
 
     /// 极速档：只枚举会产生清理物的根，跳过系统树与相册
@@ -557,4 +569,119 @@ enum HashCache {
 
     static var count: Int { load().count }
     static func clear() { table = [:]; dirty = true; flush() }
+}
+
+// MARK: - 清理历史（每次清理留一条，用于趋势图）
+
+struct CleanRecord: Codable, Identifiable {
+    var id: String { ts }
+    var ts: String
+    var date: Date
+    var bytes: Int64
+    var count: Int
+    /// 分类名 → 该次释放的字节
+    var kinds: [String: Int64]
+
+    var kindItems: [(ItemKind, Int64)] {
+        kinds.compactMap { k, v in ItemKind(rawValue: k).map { ($0, v) } }
+            .sorted { $0.1 > $1.1 }
+    }
+}
+
+final class CleanHistory {
+    static let shared = CleanHistory()
+    private let fm = FileManager.default
+    private let base = "/private/var/mobile/Library/JiboCleaner"
+    private var url: URL { URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("history.json") }
+    private(set) var records: [CleanRecord] = []
+
+    init() { reload() }
+
+    func reload() {
+        guard let d = try? Data(contentsOf: url) else { records = []; return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        records = ((try? dec.decode([CleanRecord].self, from: d)) ?? []).sorted { $0.date > $1.date }
+    }
+
+    func add(items: [ScanItem], bytes: Int64) {
+        guard !items.isEmpty || bytes > 0 else { return }
+        var byKind: [String: Int64] = [:]
+        for it in items { byKind[it.kind.rawValue, default: 0] += it.size }
+        let ts = String(Int(Date().timeIntervalSince1970))
+        records.insert(CleanRecord(ts: ts, date: Date(), bytes: bytes, count: items.count, kinds: byKind), at: 0)
+        if records.count > 200 { records = Array(records.prefix(200)) }
+        persist()
+    }
+
+    private func persist() {
+        try? fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        if let d = try? enc.encode(records) { try? d.write(to: url, options: .atomic) }
+    }
+
+    var totalFreed: Int64 { records.reduce(0) { $0 + $1.bytes } }
+    var thisWeekFreed: Int64 {
+        let cut = Date().addingTimeInterval(-7 * 86400)
+        return records.filter { $0.date >= cut }.reduce(0) { $0 + $1.bytes }
+    }
+
+    /// 近 7 天每天释放量（从早到晚），没有记录的天补 0
+    func lastSevenDays() -> [(Date, Int64)] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return (0..<7).reversed().map { back in
+            let day = cal.date(byAdding: .day, value: -back, to: today) ?? today
+            let sum = records.filter { cal.isDate($0.date, inSameDayAs: day) }.reduce(Int64(0)) { $0 + $1.bytes }
+            return (day, sum)
+        }
+    }
+}
+
+// MARK: - 白名单（永不扫描、永不删除）
+
+final class WhitelistStore {
+    static let shared = WhitelistStore()
+    private let fm = FileManager.default
+    private let base = "/private/var/mobile/Library/JiboCleaner"
+    private var url: URL { URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("whitelist.json") }
+    private(set) var paths: [String] = []
+
+    init() { reload() }
+
+    func reload() {
+        guard let d = try? Data(contentsOf: url) else { paths = []; return }
+        paths = (try? JSONDecoder().decode([String].self, from: d)) ?? []
+    }
+
+    private func persist() {
+        try? fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        if let d = try? JSONEncoder().encode(paths) { try? d.write(to: url, options: .atomic) }
+    }
+
+    /// 目录前缀命中即算命中（保护整棵子树）
+    func contains(_ path: String) -> Bool {
+        guard !paths.isEmpty else { return false }
+        let p = ScanEngine.canonical(path).lowercased()
+        for w in paths {
+            let k = ScanEngine.canonical(w).lowercased()
+            if k.isEmpty { continue }
+            if p == k || p.hasPrefix(k.hasSuffix("/") ? k : k + "/") { return true }
+        }
+        return false
+    }
+
+    func add(_ path: String) {
+        let k = ScanEngine.canonical(path.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !k.isEmpty, k.hasPrefix("/"), !paths.contains(k) else { return }
+        paths.append(k)
+        paths.sort()
+        persist()
+    }
+
+    func remove(_ path: String) {
+        paths.removeAll { $0 == path }
+        persist()
+    }
 }

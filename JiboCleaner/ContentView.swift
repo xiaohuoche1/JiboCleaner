@@ -72,6 +72,15 @@ struct ContentView: View {
         .sheet(isPresented: $showTrash) {
             TrashView(vm: vm)
         }
+        .sheet(isPresented: $vm.showHistory) {
+            HistoryView(vm: vm)
+        }
+        .sheet(isPresented: $vm.showWhitelist) {
+            WhitelistView(vm: vm)
+        }
+        .sheet(isPresented: $vm.showEnv) {
+            EnvView()
+        }
         .alert("确认删除", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("删除 \(vm.selectedCount) 项", role: .destructive) { vm.deleteSelected() }
@@ -97,6 +106,28 @@ struct ContentView: View {
             } label: { EmptyView() }
             .hidden()
         }
+    }
+
+    private func miniEntry(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                Text(title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Theme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Theme.line, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func openKind(_ k: ItemKind) { goKind = k; kindActive = true }
@@ -153,7 +184,7 @@ struct ContentView: View {
                 Text("全盘扫一遍")
                     .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(.white)
-                Text("ipa、deb、孤儿容器、残留插件、dpkg 缓存、\nApp 缓存、日志、重复文件。切后台继续，超时自动暂停。")
+                Text("ipa、deb、孤儿容器、残留插件、App 卸载残留、\n相似图片、dpkg 缓存、缓存日志、重复文件。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.sub)
                     .multilineTextAlignment(.center)
@@ -184,6 +215,19 @@ struct ContentView: View {
                 )
             }
             .padding(.top, 4)
+
+            HStack(spacing: 10) {
+                miniEntry("清理历史", "chart.bar.xaxis") { vm.reloadHistory(); vm.showHistory = true }
+                miniEntry("保护名单", "shield.lefthalf.filled") { vm.reloadWhitelist(); vm.showWhitelist = true }
+                miniEntry("运行环境", "cpu") { vm.showEnv = true }
+            }
+            .padding(.horizontal, 24)
+
+            if vm.allFreed > 0 {
+                Text("累计已释放 \(ByteFmt.string(vm.allFreed)) · 本周 \(ByteFmt.string(vm.weekFreed))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub)
+            }
 
             if let err = vm.errorText {
                 Text(err)
@@ -1078,6 +1122,7 @@ extension ItemKind {
         case .orphan: return "孤儿容器"
         case .zombie: return "残留插件"
         case .pluginResidue: return "插件残留"
+        case .appResidue: return "App 残留"
         case .apt: return "dpkg"
         case .appCache: return "App 缓存"
         case .sysCache: return "系统缓存"
@@ -1086,6 +1131,7 @@ extension ItemKind {
         case .junk: return "垃圾"
         case .dup: return "重复"
         case .bigFile: return "大文件"
+        case .similarPhoto: return "相似图"
         case .empty: return "空文件"
         }
     }
@@ -1093,6 +1139,17 @@ extension ItemKind {
 
 // MARK: - 字节格式化
 enum ByteFmt {
+    /// 紧凑写法：487K / 1.2M / 12G
+    static func short(_ b: Int64) -> String {
+        if b <= 0 { return "0" }
+        let kb = Double(b) / 1024.0
+        if kb < 1000 { return String(format: "%.0fK", kb) }
+        let mb = kb / 1024.0
+        if mb < 1000 { return mb < 10 ? String(format: "%.1fM", mb) : String(format: "%.0fM", mb) }
+        let gb = mb / 1024.0
+        return gb < 10 ? String(format: "%.2fG", gb) : String(format: "%.1fG", gb)
+    }
+
     static func string(_ b: Int64) -> String {
         if b <= 0 { return "0 B" }
         if b < 1024 { return "\(b) B" }
@@ -1117,5 +1174,366 @@ extension Color {
         let g = Double((v >> 8) & 0xFF) / 255
         let b = Double(v & 0xFF) / 255
         self.init(red: r, green: g, blue: b)
+    }
+}
+
+// MARK: - 清理历史（趋势图）
+struct HistoryView: View {
+    @ObservedObject var vm: ScanViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    private var maxDay: Int64 {
+        max(1, vm.lastSeven.map { $0.1 }.max() ?? 1)
+    }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 14) {
+                        summaryCard
+                        weekCard
+                        if vm.history.isEmpty {
+                            Text("还没有清理记录。清理一次后这里会出现趋势。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.sub)
+                                .padding(.top, 30)
+                        } else {
+                            ForEach(vm.history) { rec in
+                                recordRow(rec)
+                            }
+                        }
+                        Color.clear.frame(height: 20)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                }
+            }
+            .navigationBarTitle("清理历史", displayMode: .inline)
+            .navigationBarItems(trailing: Button("关闭") { dismiss() }
+                                    .foregroundStyle(Theme.accent))
+        }
+        .navigationViewStyle(.stack)
+        .onAppear { vm.reloadHistory() }
+    }
+
+    private var summaryCard: some View {
+        HStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .stroke(Theme.track, lineWidth: 9)
+                    .frame(width: 92, height: 92)
+                Circle()
+                    .trim(from: 0, to: 0.72)
+                    .stroke(Theme.ringGradient, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                    .frame(width: 92, height: 92)
+                    .rotationEffect(.degrees(-90))
+                VStack(spacing: 1) {
+                    Text("\(vm.history.count)")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.textGradient)
+                    Text("次清理")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.sub)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(ByteFmt.string(vm.allFreed))
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.textGradient)
+                Text("累计释放空间")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub)
+                Text("本周 \(ByteFmt.string(vm.weekFreed))")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            Spacer()
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Theme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)))
+    }
+
+    private var weekCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("近 7 天")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+            HStack(alignment: .bottom, spacing: 10) {
+                ForEach(Array(vm.lastSeven.enumerated()), id: \.offset) { idx, pair in
+                    let h = pair.1 <= 0 ? 4.0 : max(6.0, 96.0 * Double(pair.1) / Double(maxDay))
+                    VStack(spacing: 6) {
+                        Text(pair.1 <= 0 ? "—" : ByteFmt.short(pair.1))
+                            .font(.system(size: 8))
+                            .foregroundStyle(Theme.sub)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(pair.1 <= 0 ? AnyShapeStyle(Theme.track) : AnyShapeStyle(Theme.hGradient))
+                            .frame(height: h)
+                        Text(Self.dayLabel(pair.0))
+                            .font(.system(size: 9))
+                            .foregroundStyle(Theme.sub)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 140, alignment: .bottom)
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Theme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)))
+    }
+
+    private static func dayLabel(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "E"
+        f.locale = Locale(identifier: "zh_CN")
+        return f.string(from: d)
+    }
+
+    private func recordRow(_ rec: CleanRecord) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.accent.opacity(0.15))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Self.stamp(rec.date))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                Text(rec.kindItems.prefix(2).map { "\($0.0.shortName) \(ByteFmt.short($0.1))" }.joined(separator: " · "))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.sub)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Text("+\(ByteFmt.string(rec.bytes))")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.accent)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Theme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)))
+    }
+
+    private static func stamp(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "M月d日 HH:mm"
+        return f.string(from: d)
+    }
+}
+
+// MARK: - 白名单
+struct WhitelistView: View {
+    @ObservedObject var vm: ScanViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var input: String = ""
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                VStack(spacing: 14) {
+                    HStack(spacing: 8) {
+                        TextField("输入要保护的绝对路径，如 /var/mobile/Media/DCIM", text: $input)
+                            .font(.system(size: 13))
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(Theme.card))
+                            .foregroundStyle(.white)
+                        Button {
+                            vm.addWhitelist(input)
+                            input = ""
+                        } label: {
+                            Text("加入")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .fill(Theme.hGradient))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+
+                    Text("白名单里的路径及其子目录永远不会出现在扫描结果里，也不会被删除。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.sub)
+                        .padding(.horizontal, 20)
+
+                    if vm.whitelist.isEmpty {
+                        Spacer()
+                        Text("还没有受保护的路径")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.sub)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 8) {
+                                ForEach(vm.whitelist, id: \.self) { p in
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "shield.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.accent)
+                                        Text(p)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(.white.opacity(0.85))
+                                            .lineLimit(2)
+                                        Spacer()
+                                        Button {
+                                            vm.removeWhitelist(p)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 15))
+                                                .foregroundStyle(Theme.sub)
+                                        }
+                                    }
+                                    .padding(11)
+                                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .fill(Theme.card))
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+                .padding(.top, 10)
+            }
+            .navigationBarTitle("保护名单", displayMode: .inline)
+            .navigationBarItems(trailing: Button("关闭") { dismiss() }
+                                    .foregroundStyle(Theme.accent))
+        }
+        .navigationViewStyle(.stack)
+        .onAppear { vm.reloadWhitelist() }
+    }
+}
+
+// MARK: - 运行环境
+struct EnvView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [(String, String)] = []
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(r.0)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub)
+                                    .frame(width: 96, alignment: .leading)
+                                Text(r.1)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(Theme.card))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                }
+            }
+            .navigationBarTitle("运行环境", displayMode: .inline)
+            .navigationBarItems(trailing: Button("关闭") { dismiss() }
+                                    .foregroundStyle(Theme.accent))
+        }
+        .navigationViewStyle(.stack)
+        .onAppear { rows = EnvSnapshot.load() }
+    }
+}
+
+/// 越狱环境快照：这些是排查「扫不到 / 删不掉」时最需要的几个事实
+struct EnvSnapshot {
+    static func load() -> [(String, String)] {
+        let fm = FileManager.default
+        var out: [(String, String)] = []
+
+        let dev = UIDevice.current
+        out.append(("系统", "\(dev.systemName) \(dev.systemVersion)"))
+        out.append(("机型", dev.model + " (" + Self.machineName() + ")"))
+
+        let jb = ScanEngine.jbRoot
+        out.append(("越狱根", jb ?? "无（未检测到 /var/jb）"))
+        let scheme: String
+        if let j = jb {
+            if j.contains("roothide") || fm.fileExists(atPath: j + "/.installed_roothide") {
+                scheme = "隐根 RootHide"
+            } else if fm.fileExists(atPath: j + "/.procursus_strapped") {
+                scheme = "无根 rootless（Dopamine）"
+            } else {
+                scheme = "无根 / 未知前缀"
+            }
+        } else {
+            scheme = fm.fileExists(atPath: "/usr/lib/TweakInject") ? "有根 rootful" : "无越狱环境"
+        }
+        out.append(("越狱方式", scheme))
+
+        let dirs = ScanEngine.existingTweakDirs()
+        out.append(("插件目录", dirs.isEmpty ? "未找到" : "\(dirs.count) 处\n" + dirs.joined(separator: "\n")))
+
+        var dpkgPaths = ["/var/lib/dpkg/status", "/var/jb/var/lib/dpkg/status"]
+        if let j = jb { dpkgPaths.append(j + "/var/lib/dpkg/status") }
+        var pkgs: [String: String] = [:]
+        for p in dpkgPaths {
+            guard let txt = try? String(contentsOfFile: p, encoding: .utf8) else { continue }
+            var name = "", ver = ""
+            for line in txt.split(separator: "\n") {
+                if line.hasPrefix("Package: ") { name = String(line.dropFirst(9)); ver = "" }
+                else if line.hasPrefix("Version: ") { ver = String(line.dropFirst(9)) }
+                else if line.isEmpty, !name.isEmpty { pkgs[name] = ver; name = "" }
+            }
+            if !name.isEmpty { pkgs[name] = ver }
+            break
+        }
+        out.append(("已装 deb", "\(pkgs.count) 个"))
+        out.append(("ellekit", pkgs["ellekit"].map { "已装 \($0)" }
+                        ?? (fm.fileExists(atPath: (jb ?? "") + "/usr/lib/libellekit.dylib") ? "有 libellekit" : "未检测到")))
+
+        if let size = Self.diskFree() {
+            out.append(("可用空间", ByteFmt.string(size)))
+        }
+        out.append(("本 App", Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"))
+        return out
+    }
+
+    static func diskFree() -> Int64? {
+        let url = URL(fileURLWithPath: "/")
+        if let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let c = v.volumeAvailableCapacityForImportantUsage, c > 0 {
+            return Int64(c)
+        }
+        if let a = try? FileManager.default.attributesOfFileSystem(forPath: "/"),
+           let n = a[.systemFreeSize] as? NSNumber { return n.int64Value }
+        return nil
+    }
+
+    static func machineName() -> String {
+        var info = utsname()
+        uname(&info)
+        let m = withUnsafeBytes(of: &info.machine) { raw -> String in
+            let bytes = raw.prefix(while: { $0 != 0 })
+            return String(bytes: bytes, encoding: .utf8) ?? ""
+        }
+        return m.isEmpty ? "?" : m
     }
 }

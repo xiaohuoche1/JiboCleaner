@@ -34,6 +34,13 @@ final class ScanViewModel: ObservableObject {
     @Published var reportText: String?
     @Published var showReport = false
     @Published private(set) var reportPath: String = ""
+    /// 清理历史（趋势图）
+    @Published private(set) var history: [CleanRecord] = []
+    /// 白名单镜像
+    @Published private(set) var whitelist: [String] = []
+    @Published var showHistory = false
+    @Published var showWhitelist = false
+    @Published var showEnv = false
 
     private var task: Task<Void, Never>?
     private var engine: ScanEngine?
@@ -55,6 +62,8 @@ final class ScanViewModel: ObservableObject {
 
     init() {
         TrashStore.shared.purgeOld(days: 7)
+        history = CleanHistory.shared.records
+        whitelist = WhitelistStore.shared.paths
         trashEntries = TrashStore.shared.entries
         trashBytes = TrashStore.shared.totalBytes
         // 24 小时内的上次结果直接展示，省掉一次全盘等待
@@ -432,6 +441,7 @@ final class ScanViewModel: ObservableObject {
         lastBatch = res.moved
         refreshTrash()
 
+        if !res.moved.isEmpty { CleanHistory.shared.add(items: safe, bytes: freed); history = CleanHistory.shared.records }
         lastFreed = freed
         toast = failed.isEmpty
             ? "已移入回收站 \(res.moved.count) 项 · \(ByteFmt.string(freed))，可撤销"
@@ -462,6 +472,57 @@ final class ScanViewModel: ObservableObject {
     func reveal(_ item: ScanItem) {
         UIPasteboard.general.string = item.path
         toast = "路径已复制"
+        clearToastLater()
+    }
+
+    // MARK: 清理历史 / 白名单 / 环境
+    func reloadHistory() { CleanHistory.shared.reload(); history = CleanHistory.shared.records }
+
+    var weekFreed: Int64 { history.filter { $0.date >= Date().addingTimeInterval(-7 * 86400) }.reduce(0) { $0 + $1.bytes } }
+    var allFreed: Int64 { history.reduce(0) { $0 + $1.bytes } }
+    var lastSeven: [(Date, Int64)] { CleanHistory.shared.lastSevenDays() }
+
+    func reloadWhitelist() { WhitelistStore.shared.reload(); whitelist = WhitelistStore.shared.paths }
+
+    func addWhitelist(_ path: String) {
+        let k = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard k.hasPrefix("/") else { toast = "请填以 / 开头的绝对路径"; clearToastLater(); return }
+        WhitelistStore.shared.add(k)
+        reloadWhitelist()
+        toast = "已加入保护：\(k)"
+        clearToastLater()
+    }
+
+    func removeWhitelist(_ path: String) {
+        WhitelistStore.shared.remove(path)
+        reloadWhitelist()
+        toast = "已移出白名单"
+        clearToastLater()
+    }
+
+    /// 从扫描结果里一键把某个目录加入白名单（方便误报时保护）
+    func protect(_ path: String) {
+        WhitelistStore.shared.add(path)
+        reloadWhitelist()
+        if let r = result {
+            let still = r.items.filter { !WhitelistStore.shared.contains($0.path) }
+            var nr = ScanResult()
+            nr.items = still
+            nr.byKind = Dictionary(grouping: still, by: { $0.kind })
+            nr.totalSize = still.reduce(0) { $0 + $1.size }
+            nr.complete = r.complete
+            nr.modeTitle = r.modeTitle
+            nr.elapsed = r.elapsed
+            nr.dirs = r.dirs
+            nr.tweakDirs = r.tweakDirs
+            nr.groups = r.groups.compactMap { g in
+                let remain = g.items.filter { !WhitelistStore.shared.contains($0.path) }
+                guard remain.count > 1 else { return nil }
+                var ng = g; ng.items = remain; return ng
+            }
+            result = nr
+        }
+        toast = "已保护该路径，并从结果中移除"
         clearToastLater()
     }
 
