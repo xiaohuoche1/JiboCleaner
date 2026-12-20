@@ -1,15 +1,17 @@
-name: Build JiboCleaner
+name: Build JiboCleaner IPA
 
+# TrollStore 用的 IPA / TIPA（沙盒外用 entitlements 打包）
+# 双引擎 deb 由 build-theos.yml 负责
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
+  push:
+    tags: [ "v*" ]
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  ipa:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -17,21 +19,23 @@ jobs:
       - name: 准备 Python venv + Pillow
         run: |
           set -euo pipefail
-          brew install python@3.12
+          brew install python@3.12 || true
           /opt/homebrew/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --upgrade pip setuptools wheel
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet pillow
           echo "PYTHON=$RUNNER_TEMP/venv/bin/python" >> $GITHUB_ENV
 
-      - name: 生成图标
-        run: $PYTHON tools/gen_icon_ci.py
-
-      - name: iOS 15 源码兼容修正
+      - name: 读取版本
+        id: v
         run: |
           set -euo pipefail
-          sed -i '' '/\.fontWeight(/d' JiboCleaner/ContentView.swift JiboCleaner/DetailViews.swift
-          sed -i '' 's/let cap = max(/let cap = Swift.max(/g' JiboCleaner/Parsers.swift
-          grep -R -n -E 'fontWeight|let cap = max\(' JiboCleaner || true
+          V=$(sed -n 's/^PACKAGE_VERSION *= *//p' Makefile | head -1 | tr -d ' ')
+          test -n "$V"
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "版本 = $V"
+
+      - name: 生成图标
+        run: $PYTHON tools/gen_icon_ci.py
 
       - name: 构建
         run: |
@@ -39,13 +43,14 @@ jobs:
           xcodebuild -project JiboCleaner.xcodeproj -scheme JiboCleaner \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION=${{ steps.v.outputs.version }} CURRENT_PROJECT_VERSION=1 \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             > /tmp/xcb.log 2>&1
           rc=$?
           echo "===== xcodebuild rc=$rc ====="
           grep -n "error:" /tmp/xcb.log | head -40
-          grep -n -A3 -B3 "error:" /tmp/xcb.log | head -100
-          tail -50 /tmp/xcb.log
+          grep -n -A3 -B3 "error:" /tmp/xcb.log | head -120
+          tail -60 /tmp/xcb.log
           exit $rc
 
       - name: 定位 app
@@ -66,67 +71,29 @@ jobs:
           /usr/bin/codesign --force --deep --sign - --entitlements "$ENT" --timestamp=none "$APP"
           /usr/bin/codesign --verify --deep --strict "$APP" && echo "verify OK"
 
-      - name: 打 ipa 与 rootless deb
+      - name: 打 ipa / tipa / rootless deb
         run: |
           set -euo pipefail
           APP="${{ steps.find.outputs.app }}"
-          $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_1.0.0.ipa"
-          cp "JiboCleaner_1.0.0.ipa" "JiboCleaner_1.0.0.tipa"
-          $PYTHON tools/package_deb.py "$APP" "JiboCleaner_1.0.0_rootless.deb"
-          ls -lh JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa JiboCleaner_1.0.0_rootless.deb
+          V="${{ steps.v.outputs.version }}"
+          $PYTHON tools/build_ipa.py "$APP" "JiboCleaner_${V}.ipa"
+          cp "JiboCleaner_${V}.ipa" "JiboCleaner_${V}.tipa"
+          $PYTHON tools/package_deb.py "$APP" "JiboCleaner_${V}_rootless.deb"
+          ls -lh "JiboCleaner_${V}.ipa" "JiboCleaner_${V}.tipa" "JiboCleaner_${V}_rootless.deb"
 
-      - name: 校验 IPA 与 DEB
+      - name: 产物门禁
         run: |
           set -euo pipefail
-          $PYTHON - <<'PY'
-          import io, lzma, plistlib, tarfile, zipfile
-          from pathlib import Path
-          with zipfile.ZipFile("JiboCleaner_1.0.0.ipa") as z:
-              names = z.namelist()
-              pn = next(n for n in names if n.endswith("Payload/JiboCleaner.app/Info.plist"))
-              pl = plistlib.loads(z.read(pn))
-              assert pl["CFBundleIdentifier"] == "com.zaka.jibocleaner"
-              assert pl["CFBundleExecutable"]
-              assert any(n.endswith(".png") for n in names)
-              print("IPA OK", pl["CFBundleShortVersionString"], "members", len(names))
-          b = Path("JiboCleaner_1.0.0_rootless.deb").read_bytes()
-          assert b[:8] == bytes((33, 60, 97, 114, 99, 104, 62, 10))
-          p, members = 8, {}
-          while p < len(b):
-              h = b[p:p+60]
-              name = h[:16].decode().strip().rstrip("/")
-              size = int(h[48:58])
-              members[name] = b[p+60:p+60+size]
-              p += 60 + size + (size % 2)
-          assert set(members) == {"debian-binary", "control.tar.xz", "data.tar.xz"}
-          assert members["debian-binary"] == bytes((50, 46, 48, 10))
-          with tarfile.open(fileobj=io.BytesIO(lzma.decompress(members["control.tar.xz"]))) as tf:
-              control = tf.extractfile("./control").read().decode()
-              assert "Architecture: iphoneos-arm64" in control
-              assert tf.getmember("./postinst").mode & 0o111
-          with tarfile.open(fileobj=io.BytesIO(lzma.decompress(members["data.tar.xz"]))) as tf:
-              assert "./var/jb/Applications/JiboCleaner.app/Info.plist" in tf.getnames()
-              assert any(n.endswith("/JiboCleaner") for n in tf.getnames())
-          print("rootless DEB OK", len(b), "bytes")
-          PY
+          $PYTHON tools/verify_build.py "${{ steps.v.outputs.version }}"
 
       - name: 上传构建 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JiboCleaner-1.0.0-tipa-deb
+          name: JiboCleaner-${{ steps.v.outputs.version }}-ipa
           path: |
-            *.ipa
-            *.tipa
-            *.deb
+            JiboCleaner_*.ipa
+            JiboCleaner_*.tipa
+            JiboCleaner_*_rootless.deb
+            SHA256SUMS.txt
           retention-days: 60
           if-no-files-found: error
-
-      - name: 推送安装包交付分支
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -C delivery-ipa
-          git add -f JiboCleaner_1.0.0.ipa JiboCleaner_1.0.0.tipa JiboCleaner_1.0.0_rootless.deb
-          git commit -m "delivery: JiboCleaner 1.0.0 TIPA and rootless DEB" || true
-          git push origin HEAD:delivery-ipa --force

@@ -19,7 +19,7 @@
 
 - **ipa / deb 默认不勾选** —— 成品安装包只列出来给你看，要删得自己点
 - **App 缓存 / 系统缓存默认不勾选** —— 删了能重建，但也意味着 App 会短暂变慢
-- **智能勾选** 只勾日志、临时文件、垃圾、空文件
+- **智能勾选** 只勾临时文件、垃圾文件、空文件（日志默认不勾，删了没法回溯）
 - **受保护路径一律跳过**：`/var/jb/`、`/Library/MobileSubstrate/`、`/usr/lib/`、`/System/`、`/bin/`、`/sbin/`、`/var/minis/shared/jibo_repo/live`、`live-files/`、`pending/`
 
 ## 界面
@@ -32,7 +32,7 @@
 
 ## 安装
 
-TrollStore 直接装 `JiboCleaner_1.0.0.tipa`。
+TrollStore 直接装 `JiboCleaner_1.0.1.tipa`。
 
 App 内置 entitlements：
 
@@ -74,8 +74,16 @@ xcodebuild -project JiboCleaner.xcodeproj -scheme JiboCleaner \
 
 如果 `exists=0`，说明沙盒没放开，检查 entitlements 是否被签名保留。
 
+## 1.0.1 修了什么
+
+- **版本号打通**：`Info.plist` 改用 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`，工程 `MARKETING_VERSION = 1.0.1`。此前写死 `1.0.0`，而 control 与 `tools/verify_theos.py` 都按 1.0.1 校验，门禁必挂。
+- **停止不再丢结果**：`cancel()` 不再 `generation += 1`，已扫到的内容照常落地并标「结果不完整」；「重扫」才作废旧扫描。
+- **缓存总量不再虚高**：`makeCacheItem` 只收用户可写区里的目录，`/System`、`/usr`、App 包内同名 `Caches/tmp` 不再进列表。
+- **隐根能注册图标**：`postinst` / `prerm` 不再写死 `/var/jb/Applications`，rootless 与 roothide 两套前缀都探测。
+- **明细页跟着清理刷新**：`ItemListView` 改为从 `vm.result` 实时取数，删完不留死行。
+
 ## 未验证
 
 - 未在真机安装运行
 - 全盘遍历耗时随文件数增长，大设备上首次扫描可能 1–3 分钟
-- 目录大小统计有 8000 项上限，超大缓存目录会**低于**真实值（保守）
+- 目录大小统计有 30000 项上限（`dirSize(budget:)`），超大缓存目录会**低于**真实值（保守）

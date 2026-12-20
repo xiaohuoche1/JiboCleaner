@@ -1,0 +1,9 @@
+Package: com.zaka.jibocleaner
+Name: JiboCleaner
+Version: 1.1.0
+Architecture: iphoneos-arm64
+Description: Full-disk scan for IPA, DEB, cache, log and temp files, with background resume
+Maintainer: Jibo
+Author: Jibo
+Section: Utilities
+Depends: firmware (>= 15.0)

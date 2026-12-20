@@ -1,13 +1,16 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 某分类下的全部文件
 struct ItemListView: View {
     let kind: ItemKind
-    let items: [ScanItem]
     @ObservedObject var vm: ScanViewModel
 
     @State private var query = ""
     @State private var sortBySize = true
+
+    /// 每次重算：清理完已删的行自动消失，不留点不动的死行
+    private var items: [ScanItem] { vm.result?.items(for: kind) ?? [] }
 
     private var filtered: [ScanItem] {
         var list = items
@@ -16,49 +19,25 @@ struct ItemListView: View {
             list = list.filter {
                 $0.path.lowercased().contains(q)
                     || $0.displayName.lowercased().contains(q)
+                    || $0.subtitle.lowercased().contains(q)
             }
         }
-        return list.sorted {
-            sortBySize ? $0.size > $1.size : $0.mtime > $1.mtime
-        }
+        return list.sorted { sortBySize ? $0.size > $1.size : $0.mtime > $1.mtime }
     }
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                searchField
-                List {
-                    Section {
-                        HStack {
-                            Text("\(items.count) 项")
-                            Spacer()
-                            Text(ByteFmt.string(items.reduce(Int64(0)) { $0 + $1.size }))
-                                .foregroundStyle(Theme.accent)
-                        }
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .listRowBackground(Theme.card)
+            Theme.background.ignoresSafeArea()
 
-                        if !kind.note.isEmpty {
-                            Text(kind.note)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .listRowBackground(Theme.card)
-                        }
-                    }
-
-                    Section {
-                        ForEach(filtered) { item in
-                            ItemRow(item: item,
-                                    selected: vm.isSelected(item),
-                                    toggle: { vm.toggle(item) },
-                                    reveal: { vm.reveal(item) })
-                                .listRowBackground(Theme.card)
-                        }
-                    }
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    searchField
+                    headerCard
+                    rowsCard
                 }
-                .listStyle(.insetGrouped)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
             }
         }
         .navigationBarTitle(kind.rawValue, displayMode: .inline)
@@ -68,43 +47,82 @@ struct ItemListView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("搜路径或包名", text: $query)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.sub)
+            TextField("搜路径、包名或版本", text: $query)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
                 .textFieldStyle(PlainTextFieldStyle())
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
             if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
+                Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.sub)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Theme.card)
-        .cornerRadius(10)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("\(items.count) 项")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text(ByteFmt.string(items.reduce(Int64(0)) { $0 + $1.size }))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.accent)
+            }
+            if !kind.note.isEmpty {
+                Text(kind.note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+    }
+
+    private var rowsCard: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(filtered) { item in
+                ItemRow(item: item,
+                        selected: vm.isSelected(item),
+                        locked: ScanEngine.isDeletionProtected(item),
+                        toggle: { vm.toggle(item) },
+                        reveal: { vm.reveal(item) })
+                if item.id != filtered.last?.id {
+                    Divider().background(Theme.line).padding(.leading, 40)
+                }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
     }
 
     private var menuButton: some View {
         Menu {
-            Button {
-                sortBySize.toggle()
-            } label: {
-                HStack {
-                    Image(systemName: sortBySize ? "clock" : "arrow.up.arrow.down")
-                    Text(sortBySize ? "按时间排" : "按体积排")
-                }
+            Button { sortBySize.toggle() } label: {
+                Label(sortBySize ? "按时间排" : "按体积排",
+                      systemImage: sortBySize ? "clock" : "arrow.up.arrow.down")
             }
-            Button("全选") { vm.select(filtered) }
-            Button("全不选") { vm.deselect(filtered) }
+            Button { vm.select(filtered) } label: {
+                Label("全选可删", systemImage: "checkmark.circle")
+            }
+            Button { vm.deselect(filtered) } label: {
+                Label("全不选", systemImage: "circle")
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
+                .foregroundStyle(Theme.accent)
         }
     }
 }
@@ -113,6 +131,7 @@ struct ItemListView: View {
 struct ItemRow: View {
     let item: ScanItem
     let selected: Bool
+    let locked: Bool
     let toggle: () -> Void
     let reveal: () -> Void
 
@@ -125,25 +144,27 @@ struct ItemRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Button(action: toggle) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(selected ? Theme.accent : Color.secondary)
+                Image(systemName: locked ? "lock.fill" : (selected ? "checkmark.circle.fill" : "circle"))
+                    .font(.system(size: 18))
+                    .foregroundStyle(locked ? Theme.sub.opacity(0.45) : (selected ? Theme.accent : Theme.sub.opacity(0.6)))
             }
             .buttonStyle(.plain)
+            .disabled(locked)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.displayName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(locked ? Theme.sub : .white)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.accent)
+                        .font(.system(size: 10))
+                        .foregroundStyle(locked ? Theme.sub.opacity(0.7) : Color(hex: item.kind.tint))
+                        .lineLimit(1)
                 }
                 Text(item.path)
                     .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.sub.opacity(0.75))
                     .lineLimit(2)
             }
 
@@ -151,21 +172,22 @@ struct ItemRow: View {
 
             VStack(alignment: .trailing, spacing: 3) {
                 Text(ByteFmt.string(item.size))
-                    .font(.caption)
-                    .fontWeight(.semibold)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white)
                 Text(dateStr)
                     .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.sub.opacity(0.7))
             }
 
             Button(action: reveal) {
                 Image(systemName: "doc.on.doc")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub.opacity(0.7))
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
         .contentShape(Rectangle())
     }
 }
@@ -175,50 +197,94 @@ struct GroupView: View {
     let group: ItemGroup
     @ObservedObject var vm: ScanViewModel
 
+    /// 只展示还存在的条目（清理后不留死行）
+    private var liveItems: [ScanItem] {
+        let live = Set((vm.result?.items(for: group.kind) ?? []).map { $0.path })
+        return group.items.filter { live.contains($0.path) }
+    }
+
+    private var liveGroup: ItemGroup {
+        var g = group
+        g.items = liveItems
+        return g
+    }
+
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
-            List {
-                Section {
-                    if let n = group.newest {
-                        VStack(alignment: .leading, spacing: 6) {
+            Theme.background.ignoresSafeArea()
+
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if let n = liveGroup.newest {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 5) {
                                 Image(systemName: "star.fill")
+                                    .font(.system(size: 10))
                                 Text("最新版本")
+                                    .font(.system(size: 11, weight: .semibold))
                             }
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.yellow)
-                            Text(n.subtitle)
-                                .font(.subheadline)
+                            .foregroundStyle(Theme.gold)
+
+                            HStack(spacing: 8) {
+                                Text("v\(n.versionString.isEmpty ? "?" : n.versionString)")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text(ByteFmt.string(n.size))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.sub)
+                                Spacer()
+                            }
+
                             Text(n.path)
                                 .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.sub)
                                 .lineLimit(2)
                         }
-                        .listRowBackground(Theme.card)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
                     }
-                }
 
-                Section {
-                    ForEach(group.olderItems) { item in
-                        ItemRow(item: item,
-                                selected: vm.isSelected(item),
-                                toggle: { vm.toggle(item) },
-                                reveal: { vm.reveal(item) })
-                            .listRowBackground(Theme.card)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text("旧版本 \(liveGroup.olderItems.count) 个")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.sub)
+                            Spacer()
+                            Button { vm.select(liveGroup.olderItems) } label: {
+                                Text("全选旧版")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+
+                        ForEach(liveGroup.olderItems) { item in
+                            ItemRow(item: item,
+                                    selected: vm.isSelected(item),
+                                    locked: ScanEngine.isDeletionProtected(item),
+                                    toggle: { vm.toggle(item) },
+                                    reveal: { vm.reveal(item) })
+                            if item.id != liveGroup.olderItems.last?.id {
+                                Divider().background(Theme.line).padding(.leading, 40)
+                            }
+                        }
+
+                        Text("只勾确定要删的旧版本，「全选旧版」只影响这一组。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.sub.opacity(0.8))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                     }
-                } header: {
-                    Text("旧版本 \(group.olderItems.count) 个")
-                } footer: {
-                    Text("只勾选确定要删的旧版本。点右上角「全选旧版」只影响下面这一组。")
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
             }
-            .listStyle(.insetGrouped)
         }
         .navigationBarTitle(group.title, displayMode: .inline)
-        .navigationBarItems(trailing: Button("全选旧版") {
-            vm.select(group.olderItems)
-        }.font(.caption))
     }
 }

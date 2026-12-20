@@ -1,0 +1,96 @@
+name: Build Theos Dual
+
+# 双引擎打包：无根 / 隐根，走 Theos xcodeproj 外壳
+#   rootless -> /var/jb 前缀，Architecture: iphoneos-arm64
+#   roothide -> 无前缀，Architecture: iphoneos-arm64e
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  theos:
+    name: ${{ matrix.scheme }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: rootless
+            arch: iphoneos-arm64
+            prefix: var/jb
+          - scheme: roothide
+            arch: iphoneos-arm64e
+            prefix: none
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          set -euo pipefail
+          brew install ldid xz || true
+          ldid -h 2>&1 | head -2 || true
+
+      - name: 准备 Theos
+        run: |
+          set -euo pipefail
+          THEOS_DIR="$RUNNER_TEMP/theos"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS_DIR"
+          mkdir -p "$THEOS_DIR/sdks"
+          echo "THEOS=$THEOS_DIR" >> $GITHUB_ENV
+          echo "THEOS_MAKE_PATH=$THEOS_DIR/makefiles" >> $GITHUB_ENV
+          # 可选 SDK：拉不到就用 Xcode 自带的，不阻塞构建
+          (cd "$RUNNER_TEMP" \
+            && git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git sdks \
+            && cd sdks && git sparse-checkout set iPhoneOS16.5.sdk \
+            && cp -R iPhoneOS16.5.sdk "$THEOS_DIR/sdks/") || echo "SDK 拉取失败，改用 Xcode SDK"
+
+      - name: 读取版本
+        id: v
+        run: |
+          set -euo pipefail
+          V=$(sed -n 's/^PACKAGE_VERSION *= *//p' Makefile | head -1 | tr -d ' ')
+          test -n "$V"
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "版本 = $V"
+
+      - name: 对齐 control 架构（${{ matrix.scheme }}）
+        run: |
+          set -euo pipefail
+          sed -i '' "s/^Architecture:.*/Architecture: ${{ matrix.arch }}/" control
+          cat control
+
+      - name: 编译打包（${{ matrix.scheme }}）
+        run: |
+          set -o pipefail
+          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tee /tmp/build.log
+          echo "===== packages ====="
+          ls -lh packages/ || true
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          python3 tools/verify_theos.py ${{ matrix.scheme }} ${{ matrix.arch }} ${{ matrix.prefix }} ${{ steps.v.outputs.version }}
+
+      - name: 重命名并出摘要
+        run: |
+          set -euo pipefail
+          SRC=$(ls packages/*.deb | head -1)
+          OUT="JiboCleaner-${{ steps.v.outputs.version }}-test-${{ matrix.scheme }}.deb"
+          cp "$SRC" "$OUT"
+          shasum -a 256 "$OUT" | tee "$OUT.sha256"
+          ls -lh "$OUT"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JiboCleaner-${{ steps.v.outputs.version }}-test-${{ matrix.scheme }}
+          path: |
+            JiboCleaner-*.deb
+            JiboCleaner-*.deb.sha256
+            SHA256SUMS-${{ matrix.scheme }}.txt
+          retention-days: 60
+          if-no-files-found: error

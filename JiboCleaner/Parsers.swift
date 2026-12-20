@@ -214,7 +214,7 @@ extension Data {
 
     func inflate(to expected: Int) -> Data? {
         guard !isEmpty else { return nil }
-        let cap = max(expected, 4096)
+        let cap = Swift.max(expected, 4096)
         var out = Data(count: cap)
         let written: Int = out.withUnsafeMutableBytes { dst in
             self.withUnsafeBytes { src in
@@ -230,7 +230,7 @@ extension Data {
     func gunzip() -> Data? {
         guard count > 18 else { return nil }
         let body = subdata(in: 10..<(count - 8))
-        let cap = max(count * 8, 64 * 1024)
+        let cap = Swift.max(count * 8, 64 * 1024)
         var out = Data(count: cap)
         let written: Int = out.withUnsafeMutableBytes { dst in
             body.withUnsafeBytes { src in

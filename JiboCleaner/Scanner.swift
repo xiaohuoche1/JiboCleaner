@@ -1,133 +1,646 @@
 import Foundation
+import CryptoKit
 
-final class Scanner {
+// MARK: - 扫描引擎（全盘 · 可暂停 · 可续扫）
+/// 只在后台线程推进；暂停 / 取消只翻转标志位，不跨线程改队列。
+/// 断点保存在 queue / head / seen 里，所以回到前台后从原位置继续，不从头遍历。
+final class ScanEngine: @unchecked Sendable {
+
+    struct Frame { let path: String; let depth: Int }
+
+    // MARK: 分类规则
     private static let junkNames: Set<String> = [".DS_Store", "Thumbs.db", "desktop.ini", ".localized"]
-    private static let junkExts: Set<String> = ["pyc", "pyo", "o", "obj", "orig", "rej", "bak", "swp", "swo", "tmp", "temp", "part", "partial", "crdownload", "download", "log", "ips", "crash", "diag"]
+    private static let junkExts: Set<String> = ["pyc", "pyo", "o", "obj", "d", "lo", "gcno", "gcda", "orig", "rej", "bak", "swp", "swo"]
+    private static let tempExts: Set<String> = ["tmp", "temp", "part", "partial", "crdownload", "download", "cache"]
+    private static let logExts: Set<String> = ["ips", "crash", "diag", "log", "stackshot", "spin", "spindump"]
     private static let cacheDirNames: Set<String> = ["Caches", "cache", "caches", "tmp", "Temp", "temp", "CodeCache", "GPUCache", "ShaderCache", "CachedData", "image_cache", "ImageCache", "SDWebImageCache", "Kingfisher", "YYCache", "AFNetworking"]
-    private let fm = FileManager.default
+    /// 重复文件不参与的类型：成品包、二进制、配置
+    private static let dupSkipExts: Set<String> = ["ipa", "deb", "dylib", "plist", "app", "framework", "dmg", "zip"]
 
-    func scan(config: ScanConfig, progress: @escaping (ScanProgress) -> Void) throws -> ScanResult {
-        var found: [ScanItem] = []; var seen = Set<String>()
+    /// 不含可清理物、但体量巨大的子树，直接剪掉。preboot 在下面单独处理（越狱根要留着）。
+    private static let pruneStatic: Set<String> = [
+        "/dev", "/proc", "/sys",
+        "/usr/lib", "/usr/include", "/usr/share/man", "/usr/share/doc", "/usr/share/terminfo",
+        "/system/library/frameworks", "/system/library/privateframeworks", "/system/library/caches",
+        "/library/developer",
+        "/private/var/db", "/private/var/keychains", "/private/var/folders",
+        "/private/var/mobile/library/caches/com.apple.dyld",
+        // 相册原图/缩略图数十万文件，里面没有可清理目标，剪掉以免全盘扫描被拖死
+        "/private/var/mobile/media/dcim",
+        "/private/var/mobile/media/photodata",
+        "/private/var/mobile/media/photosdata"
+    ]
+
+    // MARK: 越狱根（rootless 的 /var/jb 是指向 preboot 的软链）
+    /// 扫描时我们跟随软链拿到真实路径，删除判定和界面显示都要能映射回 /var/jb 形式。
+    static let jbRoot: String? = {
+        let link = "/var/jb"
+        let resolved = URL(fileURLWithPath: link).resolvingSymlinksInPath().path
+        if resolved.isEmpty || resolved == link { return nil }
+        return resolved
+    }()
+
+    static func virtualJB(_ path: String) -> String {
+        guard let root = jbRoot, !root.isEmpty, path.hasPrefix(root + "/") else { return path }
+        return "/var/jb" + String(path.dropFirst(root.count))
+    }
+
+    // MARK: 状态（只在引擎线程写）
+    private let config: ScanConfig
+    private let fm = FileManager.default
+    private var queue: [Frame] = []
+    private var head = 0
+    private var seen = Set<String>()
+    private var found: [ScanItem] = []
+    private var kindCounts: [ItemKind: Int] = [:]
+    private var bytesTotal: Int64 = 0
+    private var dirsVisited = 0
+    private var lastEmit: TimeInterval = 0
+
+    private var installedIDs: Set<String> = []
+    private var pruneExtra: Set<String> = []
+
+    private struct DupCand { let path: String; let size: Int64; let mtime: Date; let name: String }
+    private var dupCandidates: [DupCand] = []
+
+    // MARK: 跨线程标志
+    private let stateLock = NSLock()
+    private var pausedFlag = false
+    private var cancelledFlag = false
+
+    init(config: ScanConfig) {
+        self.config = config
         for root in config.roots {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { continue }
-            progress(ScanProgress(phase: "扫描用户文件", scanned: found.count, currentPath: root, foundBytes: found.reduce(0) { $0 + $1.size }))
-            walk(root: root, depth: 0, config: config, seen: &seen, found: &found, progress: progress)
+            let p = ScanEngine.canonical(root)
+            if seen.contains(p) { continue }
+            seen.insert(p)
+            queue.append(Frame(path: p, depth: 0))
         }
-        var r = ScanResult(); r.items = found.sorted { $0.size > $1.size }; r.byKind = Dictionary(grouping: found, by: { $0.kind }); r.totalSize = found.reduce(0) { $0 + $1.size }
+    }
+
+    // MARK: 控制
+    func pause() {
+        stateLock.lock(); pausedFlag = true; stateLock.unlock()
+    }
+    func resume() {
+        stateLock.lock(); pausedFlag = false; stateLock.unlock()
+    }
+    func cancel() {
+        stateLock.lock(); cancelledFlag = true; pausedFlag = false; stateLock.unlock()
+    }
+    var isPausedNow: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }; return pausedFlag
+    }
+    var isCancelledNow: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }; return cancelledFlag
+    }
+
+    /// 返回 false 表示已被取消，调用方应立即收尾。
+    private func pauseGate() -> Bool {
+        while true {
+            stateLock.lock()
+            let p = pausedFlag, c = cancelledFlag
+            stateLock.unlock()
+            if c { return false }
+            if !p { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    // MARK: 主循环
+    func run(progress: (ScanProgress) -> Void) -> ScanResult {
+        emit(progress, phase: "盘点已装 App", currentPath: "", force: true)
+        preflight()
+
+        emit(progress, phase: "全盘扫描", currentPath: "/", force: true)
+        while head < queue.count {
+            if !pauseGate() { break }
+            let frame = queue[head]
+            head += 1
+            if frame.depth > config.maxDepth { continue }
+            dirsVisited += 1
+            if let names = try? fm.contentsOfDirectory(atPath: frame.path) {
+                scan(names: names, frame: frame, progress: progress)
+            }
+            // 队列裁剪：避免 head 无限增长
+            if head > 4096 && head * 2 > queue.count {
+                queue.removeFirst(head)
+                head = 0
+            }
+            emit(progress, phase: isPausedNow ? "已暂停" : "全盘扫描", currentPath: frame.path)
+        }
+
+        if config.detectDuplicates && !isCancelledNow {
+            emit(progress, phase: "分析重复文件", currentPath: "", force: true)
+            analyzeDuplicates(progress: progress)
+        }
+
+        let stopped = isCancelledNow
+        emit(progress, phase: stopped ? "已停止" : "归组", currentPath: "", force: true)
+        return buildResult()
+    }
+
+    private func scan(names: [String], frame: Frame, progress: (ScanProgress) -> Void) {
+        for name in names {
+            if !pauseGate() { return }
+            let raw = frame.path == "/" ? "/" + name : frame.path + "/" + name
+            let path = ScanEngine.canonical(raw)
+            if seen.contains(path) { continue }
+            seen.insert(path)
+
+            if pruneExtra.contains(path) { continue }
+            if ScanEngine.pruneStatic.contains(path.lowercased()) { continue }
+            if isPrunedPrefork(path) { continue }
+
+            // iOS 的 /var、/tmp、/etc 都是符号链接：必须解析后继续，否则全盘扫描会跳过整个 /var。
+            if let attrs = try? fm.attributesOfItem(atPath: path),
+               attrs[.type] as? FileAttributeType == .typeSymbolicLink {
+                let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                let realKey = ScanEngine.canonical(real)
+                if realKey == path || seen.contains(realKey) { continue }
+                var realIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: real, isDirectory: &realIsDir), realIsDir.boolValue else { continue }
+                seen.insert(realKey)
+                if ScanEngine.pruneStatic.contains(realKey.lowercased()) { continue }
+                if isPrunedPrefork(realKey) { continue }
+                queue.append(Frame(path: realKey, depth: frame.depth + 1))
+                continue
+            }
+
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+
+            if isDir.boolValue {
+                // 孤儿容器：App 已卸载但数据容器还在
+                if let orphan = orphanContainer(path) {
+                    if config.kinds.contains(.orphan) {
+                        record(orphan)
+                        emit(progress, phase: "全盘扫描", currentPath: path)
+                    }
+                    continue
+                }
+                if ScanEngine.cacheDirNames.contains(name) {
+                    if let item = makeCacheItem(path: path, name: name),
+                       config.kinds.contains(item.kind), item.size >= config.minSize {
+                        record(item)
+                        emit(progress, phase: "全盘扫描", currentPath: path)
+                        continue
+                    }
+                }
+                queue.append(Frame(path: path, depth: frame.depth + 1))
+            } else {
+                let attrs = try? fm.attributesOfItem(atPath: path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                let mtime = (attrs?[.modificationDate] as? Date) ?? Date()
+                if let item = classify(path: path, name: name, size: size, mtime: mtime) {
+                    if config.kinds.contains(item.kind), item.size >= config.minSize {
+                        record(item)
+                        if found.count % 200 == 0 {
+                            emit(progress, phase: "全盘扫描", currentPath: path)
+                        }
+                    }
+                } else if config.detectDuplicates, size >= 2 * 1024 * 1024,
+                          dupCandidates.count < 20000, ScanEngine.isUserWritable(path) {
+                    let ext = (name.lowercased() as NSString).pathExtension
+                    if !ScanEngine.dupSkipExts.contains(ext) {
+                        dupCandidates.append(DupCand(path: path, size: size, mtime: mtime, name: name))
+                    }
+                }
+            }
+        }
+    }
+
+    private func record(_ item: ScanItem) {
+        found.append(item)
+        bytesTotal += item.size
+        kindCounts[item.kind, default: 0] += 1
+    }
+
+    /// preboot 里除越狱根以外全部剪掉，否则光 bootstrap 就要走几十万文件
+    private func isPrunedPrefork(_ path: String) -> Bool {
+        let low = path.lowercased()
+        guard low.hasPrefix("/private/preboot") else { return false }
+        if let jb = ScanEngine.jbRoot, path.hasPrefix(jb + "/") { return false }
+        if let jb = ScanEngine.jbRoot, path == jb { return false }
+        return true
+    }
+
+    // MARK: 预检：已装 App / 残留插件 / dpkg 缓存
+    private func preflight() {
+        loadInstalledApps()
+        loadZombieTweaks()
+        collectAptCaches()
+    }
+
+    private func loadInstalledApps() {
+        var dirs = ["/Applications", "/private/var/staged_system_apps", "/var/jb/Applications"]
+        if let jb = ScanEngine.jbRoot { dirs.append(jb + "/Applications") }
+        for dir in Set(dirs) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names where name.hasSuffix(".app") {
+                let plist = dir + "/" + name + "/Info.plist"
+                guard let d = try? Data(contentsOf: URL(fileURLWithPath: plist), options: .mappedIfSafe),
+                      let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                      let bid = pl["CFBundleIdentifier"] as? String else { continue }
+                installedIDs.insert(bid.lowercased())
+            }
+        }
+    }
+
+    private func loadZombieTweaks() {
+        var dirs = ["/Library/MobileSubstrate/DynamicLibraries", "/var/jb/Library/MobileSubstrate/DynamicLibraries"]
+        if let jb = ScanEngine.jbRoot { dirs.append(jb + "/Library/MobileSubstrate/DynamicLibraries") }
+        var seenBase = Set<String>()
+        for dir in Set(dirs) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names where name.hasSuffix(".plist") {
+                let base = String(name.dropLast(6))
+                guard seenBase.insert(base.lowercased()).inserted else { continue }
+                let plistPath = dir + "/" + name
+                let dylibPath = dir + "/" + base + ".dylib"
+                var dead = !fm.fileExists(atPath: dylibPath)
+                if !dead,
+                   let d = try? Data(contentsOf: URL(fileURLWithPath: plistPath), options: .mappedIfSafe),
+                   let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                   let filter = pl["Filter"] as? [String: Any],
+                   let bundles = filter["Bundles"] as? [String], !bundles.isEmpty {
+                    // 过滤器里的宿主 App 一个都不在，插件永远注入不上
+                    dead = !bundles.contains { installedIDs.contains($0.lowercased()) }
+                }
+                guard dead else { continue }
+                let size = (try? fm.attributesOfItem(atPath: plistPath))?[.size] as? NSNumber
+                let mtime = ((try? fm.attributesOfItem(atPath: plistPath))?[.modificationDate] as? Date) ?? Date()
+                record(ScanItem(path: ScanEngine.virtualJB(plistPath),
+                                size: size?.int64Value ?? 0,
+                                kind: .zombie,
+                                mtime: mtime,
+                                displayName: name,
+                                subtitle: "dylib 已不存在"))
+            }
+        }
+    }
+
+    private func collectAptCaches() {
+        var dirs = ["/var/cache/apt/archives", "/var/lib/apt/lists",
+                    "/var/jb/var/cache/apt/archives", "/var/jb/var/lib/apt/lists"]
+        if let jb = ScanEngine.jbRoot {
+            dirs.append(jb + "/var/cache/apt/archives")
+            dirs.append(jb + "/var/lib/apt/lists")
+        }
+        for dir in Set(dirs) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
+            pruneExtra.insert(ScanEngine.canonical(dir))
+            guard let size = dirSize(dir), size > 0 else { continue }
+            let mtime = ((try? fm.attributesOfItem(atPath: dir))?[.modificationDate] as? Date) ?? Date()
+            record(ScanItem(path: ScanEngine.virtualJB(dir),
+                            size: size,
+                            kind: .apt,
+                            mtime: mtime,
+                            displayName: (dir as NSString).lastPathComponent,
+                            subtitle: "apt 缓存"))
+        }
+    }
+
+    private func orphanContainer(_ path: String) -> ScanItem? {
+        let prefix = "/private/var/mobile/Containers/Data/Application/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let rest = String(path.dropFirst(prefix.count))
+        guard !rest.contains("/"), rest.count > 8 else { return nil }
+        let meta = path + "/.com.apple.mobile_container_manager.metadata.plist"
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
+              let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+              let bid = pl["MCMMetadataIdentifier"] as? String else { return nil }
+        guard !installedIDs.contains(bid.lowercased()) else { return nil }
+        guard let size = dirSize(path), size > 0 else { return nil }
+        let mtime = ((try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date) ?? Date()
+        return ScanItem(path: path, size: size, kind: .orphan, mtime: mtime,
+                        displayName: bid, subtitle: "App 已卸载 · 容器残留")
+    }
+
+    // MARK: 重复文件
+    private func analyzeDuplicates(progress: (ScanProgress) -> Void) {
+        guard dupCandidates.count > 1 else { return }
+        var bySize: [Int64: [DupCand]] = [:]
+        for c in dupCandidates { bySize[c.size, default: []].append(c) }
+        var hashed: Int64 = 0
+        let budget: Int64 = 3 * 1024 * 1024 * 1024
+
+        for (size, group) in bySize where group.count > 1 {
+            if isCancelledNow || !pauseGate() { return }
+            if hashed > budget { break }
+            var byHead: [String: [DupCand]] = [:]
+            for c in group {
+                if isCancelledNow || !pauseGate() { return }
+                guard let h = hashFile(c.path, limit: 65536) else { continue }
+                byHead[h, default: []].append(c)
+                hashed += min(65536, size)
+            }
+            for sub in byHead.values where sub.count > 1 {
+                var exact: [String: [DupCand]] = [:]
+                for c in sub {
+                    if isCancelledNow || !pauseGate() { return }
+                    if hashed > budget { break }
+                    guard let h = hashFile(c.path, limit: nil) else { continue }
+                    exact[h, default: []].append(c)
+                    hashed += size
+                }
+                for same in exact.values where same.count > 1 {
+                    guard let keep = same.max(by: { $0.mtime < $1.mtime }) else { continue }
+                    let keepName = (keep.path as NSString).lastPathComponent
+                    for c in same where c.path != keep.path {
+                        let item = ScanItem(path: c.path, size: c.size, kind: .dup, mtime: c.mtime,
+                                            displayName: c.name,
+                                            subtitle: "重复 ×\(same.count) · 保留 \(keepName)")
+                        if config.kinds.contains(.dup) {
+                            record(item)
+                        }
+                    }
+                }
+            }
+            emit(progress, phase: "分析重复文件", currentPath: "已比对 \(hashed / 1048576) MB")
+        }
+    }
+
+    private func hashFile(_ path: String, limit: Int?) -> String? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        var remaining = limit ?? Int.max
+        while remaining > 0 {
+            let n = min(1024 * 1024, remaining)
+            let chunk = fh.readData(ofLength: n)
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+            remaining -= chunk.count
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: 进度（4Hz 节流，避免刷爆主线程）
+    private func emit(_ progress: (ScanProgress) -> Void, phase: String, currentPath: String, force: Bool = false) {
+        let now = Date().timeIntervalSince1970
+        if !force && now - lastEmit < 0.25 { return }
+        lastEmit = now
+        progress(ScanProgress(phase: phase,
+                              scanned: found.count,
+                              currentPath: currentPath,
+                              foundBytes: bytesTotal,
+                              visitedDirs: dirsVisited,
+                              queued: queue.count > head ? queue.count - head : 0,
+                              isPaused: isPausedNow,
+                              counts: kindCounts))
+    }
+
+    // MARK: 归组
+    private func buildResult() -> ScanResult {
+        var r = ScanResult()
+        let items = found.sorted { $0.size > $1.size }
+        r.items = items
+        r.byKind = Dictionary(grouping: items, by: { $0.kind })
+        r.totalSize = items.reduce(Int64(0)) { $0 + $1.size }
         var groups: [ItemGroup] = []
         for kind in [ItemKind.ipa, .deb] {
-            for (key, list) in Dictionary(grouping: r.byKind[kind] ?? [], by: { $0.groupKey }) where list.count > 1 {
-                groups.append(ItemGroup(kind: kind, key: key, title: list.first?.displayName ?? key, items: list.sorted { $0.mtime > $1.mtime }))
+            let list = r.byKind[kind] ?? []
+            let keyed = Dictionary(grouping: list, by: { $0.groupKey.isEmpty ? $0.path : $0.groupKey })
+            for (key, g) in keyed where g.count > 1 {
+                groups.append(ItemGroup(kind: kind,
+                                        key: key,
+                                        title: g.first?.displayName ?? key,
+                                        items: g.sorted { $0.mtime > $1.mtime }))
             }
         }
         r.groups = groups.sorted { $0.totalSize > $1.totalSize }
-        progress(ScanProgress(phase: "完成", scanned: found.count, currentPath: "", foundBytes: r.totalSize))
         return r
     }
 
-    private func walk(root: String, depth: Int, config: ScanConfig, seen: inout Set<String>, found: inout [ScanItem], progress: (ScanProgress) -> Void) {
-        guard depth <= config.maxDepth, let entries = try? fm.contentsOfDirectory(atPath: root) else { return }
-        for name in entries {
-            let path = root == "/" ? "/\(name)" : "\(root)/\(name)"
-            guard !seen.contains(path) else { continue }; seen.insert(path)
-            if let a = try? fm.attributesOfItem(atPath: path), a[.type] as? FileAttributeType == .typeSymbolicLink { continue }
-            var isDir: ObjCBool = false; guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
-            if isDir.boolValue {
-                guard Self.shouldDescend(path) else { continue }
-                if Self.cacheDirNames.contains(name), Self.isSafeCachePath(path), let item = makeCacheItem(path: path, name: name), config.kinds.contains(item.kind) { found.append(item); continue }
-                walk(root: path, depth: depth + 1, config: config, seen: &seen, found: &found, progress: progress)
-            } else if let item = classify(path: path, name: name), config.kinds.contains(item.kind), item.size >= config.minSize {
-                found.append(item)
-                if found.count % 100 == 0 { progress(ScanProgress(phase: "扫描用户文件", scanned: found.count, currentPath: path, foundBytes: found.reduce(0) { $0 + $1.size })) }
-            }
-        }
-    }
+    // MARK: 单文件分类
+    private func classify(path: String, name: String, size: Int64, mtime: Date) -> ScanItem? {
+        let low = name.lowercased()
+        let ext = (low as NSString).pathExtension
 
-    private static func shouldDescend(_ path: String) -> Bool {
-        let p = canonicalMobilePath(path)
-        guard p == "/var/mobile" || p.hasPrefix("/var/mobile/") else { return false }
-        let parts = p.dropFirst("/var/mobile/".count).split(separator: "/").map { $0.lowercased() }
-        if parts.isEmpty { return true }
-        if parts.count == 1 { return ["downloads", "documents", "media", "library", "containers", "tmp"].contains(parts[0]) }
-        switch parts[0] {
-        case "downloads", "documents", "tmp": return true
-        case "media": return ["downloads", "documents"].contains(parts[1])
-        case "library":
-            if parts.count == 2 { return ["caches", "logs", "tmp", "mobile documents"].contains(parts[1]) }
-            if parts[1] == "mobile documents" { return true }
-            return ["caches", "logs", "tmp"].contains(parts[1])
-        case "containers":
-            if parts.count == 2 { return ["data", "shared"].contains(parts[1]) }
-            if parts.count == 3 { return parts[1] == "data" ? parts[2] == "application" : (parts[1] == "shared" && parts[2] == "appgroup") }
-            if parts.count == 4 { return (parts[1] == "data" && parts[2] == "application") || (parts[1] == "shared" && parts[2] == "appgroup") }
-            if parts.count == 5 {
-                if parts[1] == "data" && parts[2] == "application" { return ["documents", "library", "tmp"].contains(parts[4]) }
-                if parts[1] == "shared" && parts[2] == "appgroup" { return ["documents", "library"].contains(parts[4]) }
+        if low.hasSuffix(".ipa") || low.hasSuffix(".tipa") {
+            var bid: String?
+            var ver: String?
+            if let r = IPAParser.parse(URL(fileURLWithPath: path)) {
+                bid = r.bundleId
+                ver = r.version
             }
-            if parts.count >= 6 {
-                let scope = (parts[1] == "data" && parts[2] == "application") || (parts[1] == "shared" && parts[2] == "appgroup")
-                if !scope { return false }
-                if parts[4] == "documents" || parts[4] == "tmp" { return true }
-                if parts[4] == "library" { return ["caches", "logs", "tmp"].contains(parts[5]) }
+            return ScanItem(path: path, size: size, kind: .ipa, mtime: mtime,
+                            groupKey: "\(bid ?? path)@\(ver ?? "?")",
+                            displayName: bid ?? (name as NSString).deletingPathExtension,
+                            subtitle: "v\(ver ?? "?")",
+                            versionString: ver ?? "")
+        }
+        if low.hasSuffix(".deb") {
+            var pkg: String?
+            var ver: String?
+            var arch: String?
+            if let r = DEBParser.control(URL(fileURLWithPath: path)) {
+                pkg = r.package
+                ver = r.version
+                arch = r.arch
             }
-            return false
-        default: return false
+            if pkg == nil {
+                let f = DEBParser.fromFilename(name)
+                pkg = f.0
+                ver = f.1
+                arch = f.2
+            }
+            let scheme = low.contains("roothide") ? "roothide" : "rootless"
+            let a = arch ?? (low.contains("arm64e") ? "iphoneos-arm64e" : "iphoneos-arm64")
+            return ScanItem(path: path, size: size, kind: .deb, mtime: mtime,
+                            groupKey: "\(pkg ?? path)|\(scheme)|\(a)",
+                            displayName: pkg ?? (name as NSString).deletingPathExtension,
+                            subtitle: "v\(ver ?? "?") · \(scheme)",
+                            versionString: ver ?? "")
         }
-    }
 
-    private static func canonicalMobilePath(_ path: String) -> String {
-        var p = path.lowercased().replacingOccurrences(of: "//", with: "/")
-        if p.hasPrefix("/private/var/mobile") { p = String(p.dropFirst("/private".count)) }
-        if p.hasPrefix("/var/jb/var/mobile") { p = String(p.dropFirst("/var/jb".count)) }
-        return p
-    }
+        // 以下类别会真正删文件，只落在可写用户区域
+        guard ScanEngine.isUserWritable(path) else { return nil }
 
-    private func classify(path: String, name: String) -> ScanItem? {
-        guard let a = try? fm.attributesOfItem(atPath: path) else { return nil }
-        let size = (a[.size] as? NSNumber)?.int64Value ?? 0; let date = (a[.modificationDate] as? Date) ?? Date(); let low = name.lowercased(); let ext = (low as NSString).pathExtension
-        if (low.hasSuffix(".ipa") || low.hasSuffix(".tipa")) && Self.isSafePackagePath(path) {
-            var bid: String?, ver: String?; if let x = IPAParser.parse(URL(fileURLWithPath: path)) { bid = x.bundleId; ver = x.version }
-            return ScanItem(path: path, size: size, kind: .ipa, mtime: date, groupKey: "\(bid ?? path)@\(ver ?? "?")", displayName: bid ?? (name as NSString).deletingPathExtension, subtitle: "v\(ver ?? "?")")
+        if ScanEngine.logExts.contains(ext) {
+            return ScanItem(path: path, size: size, kind: .log, mtime: mtime,
+                            displayName: name, subtitle: ext.uppercased())
         }
-        if low.hasSuffix(".deb") && Self.isSafePackagePath(path) {
-            var pkg: String?, ver: String?, arch: String?; if let x = DEBParser.control(URL(fileURLWithPath: path)) { pkg = x.package; ver = x.version; arch = x.arch }; if pkg == nil { let x = DEBParser.fromFilename(name); pkg = x.0; ver = x.1; arch = x.2 }
-            return ScanItem(path: path, size: size, kind: .deb, mtime: date, groupKey: "\(pkg ?? path)|\(arch ?? "")", displayName: pkg ?? (name as NSString).deletingPathExtension, subtitle: "v\(ver ?? "?")")
+        if ScanEngine.junkNames.contains(name) {
+            return ScanItem(path: path, size: size, kind: .junk, mtime: mtime,
+                            displayName: name, subtitle: "系统垃圾")
         }
-        guard Self.isSafeGarbagePath(path) else { return nil }
-        if ["ips", "crash", "diag", "log", "stackshot"].contains(ext) { return ScanItem(path: path, size: size, kind: .log, mtime: date, displayName: name, subtitle: ext.uppercased()) }
-        if Self.junkNames.contains(name) { return ScanItem(path: path, size: size, kind: .junk, mtime: date, displayName: name, subtitle: "垃圾文件") }
-        if Self.junkExts.contains(ext) { let k: ItemKind = ["o", "obj", "pyc", "pyo", "orig", "rej"].contains(ext) ? .junk : .temp; return ScanItem(path: path, size: size, kind: k, mtime: date, displayName: name, subtitle: ".\(ext)") }
-        if size == 0 { return ScanItem(path: path, size: 0, kind: .empty, mtime: date, displayName: name, subtitle: "0 字节") }
+        if ScanEngine.junkExts.contains(ext) {
+            return ScanItem(path: path, size: size, kind: .junk, mtime: mtime,
+                            displayName: name, subtitle: "." + ext)
+        }
+        if ScanEngine.tempExts.contains(ext) {
+            return ScanItem(path: path, size: size, kind: .temp, mtime: mtime,
+                            displayName: name, subtitle: "." + ext)
+        }
+        if name.hasSuffix("~") {
+            return ScanItem(path: path, size: size, kind: .temp, mtime: mtime,
+                            displayName: name, subtitle: "临时")
+        }
+        if low == "core" || low.hasPrefix("core.") {
+            return ScanItem(path: path, size: size, kind: .log, mtime: mtime,
+                            displayName: name, subtitle: "core dump")
+        }
+        if size == 0 {
+            return ScanItem(path: path, size: 0, kind: .empty, mtime: mtime,
+                            displayName: name, subtitle: "0 字节")
+        }
         return nil
     }
 
+    // MARK: 缓存目录
     private func makeCacheItem(path: String, name: String) -> ScanItem? {
-        guard Self.isSafeCachePath(path), let size = dirSize(path), size > 0, let a = try? fm.attributesOfItem(atPath: path) else { return nil }
-        let date = (a[.modificationDate] as? Date) ?? Date(); let mobileLibrary = Self.canonicalMobilePath(path).hasPrefix("/var/mobile/library/")
-        return ScanItem(path: path, size: size, kind: mobileLibrary ? .sysCache : .appCache, mtime: date, displayName: name, subtitle: mobileLibrary ? "用户缓存" : "App 缓存")
+        // 只收用户可写区里的缓存：/System、/usr、App 包内同名目录列出来也删不掉，
+        // 会把「可清理总量」虚高，直接不收。
+        guard ScanEngine.isUserWritable(path) else { return nil }
+        guard let size = dirSize(path), size > 0,
+              let attrs = try? fm.attributesOfItem(atPath: path) else { return nil }
+        let mtime = (attrs[.modificationDate] as? Date) ?? Date()
+        let low = path.lowercased()
+        let isSystem = low.hasPrefix("/private/var/mobile/library/caches")
+            || low.hasPrefix("/private/var/mobile/library/logs")
+            || low.hasPrefix("/private/var/tmp")
+        var owner = ""
+        if let r = path.range(of: "/Containers/Data/Application/") {
+            if let slash = path[r.upperBound...].firstIndex(of: "/") {
+                let uuid = String(path[r.upperBound..<slash])
+                owner = appName(forContainer: uuid) ?? String(uuid.prefix(8))
+            }
+        }
+        return ScanItem(path: path, size: size,
+                        kind: isSystem ? .sysCache : .appCache,
+                        mtime: mtime,
+                        displayName: owner.isEmpty ? name : "\(owner) / \(name)",
+                        subtitle: isSystem ? "系统缓存" : "App 缓存")
     }
 
-    private static func isSafePackagePath(_ path: String) -> Bool {
-        let p = canonicalMobilePath(path)
-        return p.contains("/downloads/") || p.contains("/documents/") || p.contains("/media/downloads/")
-    }
-    private static func hasPath(_ path: String, root: String) -> Bool { path == root || path.hasPrefix(root + "/") }
-    private static func isSafeCachePath(_ path: String) -> Bool {
-        let p = canonicalMobilePath(path)
-        let roots = ["/var/mobile/library/caches", "/var/mobile/library/logs", "/var/mobile/tmp", "/var/tmp"]
-        if roots.contains(where: { hasPath(p, root: $0) }) { return true }
-        let appCache = p.contains("/containers/data/application/") && (["/library/caches", "/library/logs", "/tmp"].contains(where: { p.hasSuffix($0) || p.contains($0 + "/") }))
-        let groupCache = p.contains("/containers/shared/appgroup/") && (p.hasSuffix("/library/caches") || p.contains("/library/caches/"))
-        return appCache || groupCache
-    }
-    private static func isSafeGarbagePath(_ path: String) -> Bool { isSafeCachePath(path) || isSafePackagePath(path) }
-    static func isDeletionProtected(_ path: String) -> Bool { !isSafeGarbagePath(path) }
-
-    private func dirSize(_ path: String) -> Int64? {
-        guard let e = fm.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles], errorHandler: nil) else { return nil }
-        var total: Int64 = 0; var n = 0
-        for case let f as URL in e { n += 1; if n > 8000 { break }; if let v = try? f.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), v.isRegularFile == true, let s = v.fileSize { total += Int64(s) } }
+    /// 可中断的目录体积统计；上限 30000 个文件，避免单个巨型缓存拖死扫描。
+    private func dirSize(_ path: String, budget: Int = 30000) -> Int64? {
+        guard let e = fm.enumerator(at: URL(fileURLWithPath: path),
+                                    includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                                    options: [.skipsHiddenFiles],
+                                    errorHandler: nil) else { return nil }
+        var total: Int64 = 0
+        var n = 0
+        for case let f as URL in e {
+            if isCancelledNow { break }
+            if !pauseGate() { break }
+            n += 1
+            if n > budget { break }
+            if let v = try? f.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+               v.isRegularFile == true, let sz = v.fileSize {
+                total += Int64(sz)
+            }
+        }
         return total
+    }
+
+    private func appName(forContainer uuid: String) -> String? {
+        let meta = "/private/var/mobile/Containers/Data/Application/\(uuid)/.com.apple.mobile_container_manager.metadata.plist"
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: meta)),
+              let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+              let bid = pl["MCMMetadataIdentifier"] as? String else { return nil }
+        return bid.split(separator: ".").last.map(String.init)
+    }
+
+    // MARK: 路径规范化
+    /// /var 在 iOS 上是 /private/var 的符号链接，统一按真实路径做去重键。
+    static func canonical(_ path: String) -> String {
+        var p = path
+        while p.contains("//") {
+            p = p.replacingOccurrences(of: "//", with: "/")
+        }
+        if p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+        let lower = p.lowercased()
+        if lower == "/var" { return "/private/var" }
+        if lower.hasPrefix("/var/") { return "/private" + p }
+        if lower == "/tmp" { return "/private/var/tmp" }
+        if lower == "/etc" { return "/private/etc" }
+        return p
+    }
+
+    // MARK: 可写区（小型垃圾/日志/空文件的判定域）
+    private static let writableRoots: [String] = [
+        "/private/var/mobile",
+        "/private/var/tmp",
+        "/private/var/minis",
+        "/private/var/root",
+        "/var/jb/var/mobile"
+    ]
+    static func isUserWritable(_ path: String) -> Bool {
+        let p = virtualJB(canonical(path)).lowercased()
+        return writableRoots.contains { p == $0 || p.hasPrefix($0 + "/") }
+    }
+
+    // MARK: 删除护栏
+    /// 成品包（ipa/deb）用黑名单：不在系统区、dpkg 库、插件框架里就允许删。
+    /// 用户真正的 deb 常躺在 Files「我的 iPhone」（AppGroup File Provider Storage）、
+    /// 隐根目录、Documents 里，白名单模型会把这些全判死。
+    private static let packageDenySubstrings: [String] = [
+        "/usr/", "/bin/", "/sbin/", "/system/", "/private/etc/",
+        "/private/preboot", "/private/var/db/", "/private/var/keychains",
+        "/private/var/containers/bundle", "/applications/", "/staged_system_apps",
+        "/mobilesubstrate/", "/var/lib/dpkg", "/library/dpkg",
+        "jibo_repo/live", "jibo_repo/pending", "/live-files"
+    ]
+    /// 垃圾/缓存/日志只允许在这些目录内删
+    private static let writableDeleteRoots: [String] = [
+        "/private/var/mobile/documents",
+        "/private/var/mobile/downloads",
+        "/private/var/mobile/media/downloads",
+        "/private/var/mobile/media/documents",
+        "/private/var/minis/shared",
+        "/private/var/minis/workspace",
+        "/private/var/minis/attachments",
+        "/private/var/minis/offloads"
+    ]
+
+    static func isDeletable(_ item: ScanItem) -> Bool { isDeletable(item.path, kind: item.kind) }
+    static func isDeletionProtected(_ item: ScanItem) -> Bool { !isDeletable(item) }
+
+    static func isDeletable(_ path: String, kind: ItemKind) -> Bool {
+        let p = virtualJB(canonical(path)).lowercased()
+        if p.isEmpty || p == "/" { return false }
+        if p.contains("/../") || p.hasSuffix("/..") { return false }
+        if p.contains("/./") || p.hasSuffix("/.") { return false }
+
+        switch kind {
+        case .ipa, .deb:
+            if packageDenySubstrings.contains(where: { p.contains($0) }) { return false }
+            return true
+        case .orphan:
+            return isContainerRoot(p)
+        case .zombie:
+            return p.hasSuffix(".plist")
+        case .apt:
+            return p.contains("/var/cache/apt/") || p.contains("/var/lib/apt/lists")
+        default:
+            break
+        }
+
+        if p.hasPrefix("/private/var/mobile/library/caches") { return true }
+        if p.hasPrefix("/private/var/mobile/library/logs") { return true }
+        if p == "/private/var/tmp" { return false }
+        if p.hasPrefix("/private/var/tmp/") { return true }
+        if writableDeleteRoots.contains(where: { p.hasPrefix($0 + "/") }) { return true }
+
+        let containers = ["/private/var/mobile/containers/data/application/",
+                          "/private/var/mobile/containers/shared/appgroup/"]
+        if containers.contains(where: { p.hasPrefix($0) }) {
+            if p.contains("/library/caches") || p.contains("/library/logs") { return true }
+            if p.hasSuffix("/tmp") || p.contains("/tmp/") { return true }
+            if p.contains("/file provider storage/") || p.contains("/documents/") { return true }
+        }
+        return false
+    }
+
+    /// 形如 .../Containers/Data/Application/<UUID>，且就是容器根
+    private static func isContainerRoot(_ p: String) -> Bool {
+        let prefix = "/private/var/mobile/containers/data/application/"
+        guard p.hasPrefix(prefix) else { return false }
+        let rest = String(p.dropFirst(prefix.count))
+        return !rest.isEmpty && !rest.contains("/")
     }
 }
