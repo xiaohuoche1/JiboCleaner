@@ -165,8 +165,13 @@ struct ContentView: View {
                     .padding(.horizontal)
             }
 
-            Spacer()
-            Spacer()
+            Spacer(minLength: 8)
+
+            MascotStage()
+                .frame(height: 104)
+                .padding(.bottom, 2)
+
+            Spacer(minLength: 0)
         }
         .padding()
     }
@@ -514,6 +519,184 @@ struct ContentView: View {
 }
 
 // MARK: - 分类行
+// MARK: - 氛围小动物：扫地小猫
+/// 首页空闲态的活体装饰。纯 SwiftUI 矢量绘制，不用图片资源；
+/// 位置/朝向/弹跳/眨眼/尾巴全部由 TimelineView 一个时间轴驱动，开销只有几十个路径。
+struct MascotStage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let span = max(0, w / 2 - 46)
+
+            if reduceMotion {
+                // 降低动态效果时保持静止，只留呼吸
+                JiboCat(blink: false, tail: -0.35, broom: -0.15, hop: 0, squash: 1)
+                    .frame(width: 92, height: 92)
+                    .position(x: w / 2, y: geo.size.height - 46)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    let t = context.date.timeIntervalSince1970
+                    let walk = CGFloat(sin(t * 0.46))        // 左右巡逻（两端自然减速）
+                    let walkV = CGFloat(cos(t * 0.46))       // 朝向：按速度方向翻转
+                    let hop = max(0, CGFloat(sin(t * 3.4)))  // 只向上蹦，不往地下钻
+                    let blinkPhase = t.truncatingRemainder(dividingBy: 3.6)
+                    let blink = blinkPhase > 3.42            // 每 3.6s 眨一下
+                    let tail = CGFloat(sin(t * 4.4)) * 0.5
+                    let broom = CGFloat(sin(t * 3.4 + 0.9)) * 0.35
+
+                    ZStack {
+                        // 地面投影：跳起来时变小变淡
+                        Ellipse()
+                            .fill(Color.black.opacity(0.28))
+                            .frame(width: 48 - hop * 10, height: 9 - hop * 2)
+                            .blur(radius: 2.5)
+                            .position(x: w / 2 + walk * span,
+                                      y: geo.size.height - 9)
+
+                        JiboCat(blink: blink,
+                                tail: tail,
+                                broom: broom + (hop > 0.2 ? 0.25 : 0),
+                                hop: hop,
+                                squash: 1 - 0.06 * hop)
+                            .frame(width: 92, height: 92)
+                            // 朝向：向左走时整体镜像（含扫帚）
+                            .scaleEffect(x: walkV >= 0 ? 1 : -1, y: 1)
+                            .rotationEffect(.degrees(Double(walkV) * -3 + Double(hop) * 2))
+                            .position(x: w / 2 + walk * span,
+                                      y: geo.size.height - 44 - hop * 9)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 小猫本体。坐标基准 100×100，内部全部用相对偏移，外面用 frame 缩放。
+struct JiboCat: View {
+    var blink: Bool
+    var tail: CGFloat
+    var broom: CGFloat
+    var hop: CGFloat
+    var squash: CGFloat
+
+    private let fur   = Color(red: 0.93, green: 0.97, blue: 0.96)
+    private let shade = Color(red: 0.74, green: 0.86, blue: 0.86)
+    private let ink   = Color(red: 0.05, green: 0.12, blue: 0.16)
+    private let blush = Color(red: 0.98, green: 0.55, blue: 0.58)
+    private let wood  = Color(red: 0.86, green: 0.62, blue: 0.35)
+
+    var body: some View {
+        ZStack {
+            // 尾巴
+            Capsule()
+                .fill(shade)
+                .frame(width: 30, height: 9)
+                .rotationEffect(.degrees(Double(tail) * 46), anchor: .leading)
+                .offset(x: 26, y: 6)
+
+            // 身子
+            Ellipse()
+                .fill(LinearGradient(colors: [fur, shade],
+                                     startPoint: .top, endPoint: .bottom))
+                .frame(width: 52, height: 40)
+                .scaleEffect(x: 1, y: squash, anchor: .bottom)
+                .offset(y: 12)
+
+            // 小爪子
+            HStack(spacing: 10) {
+                Capsule().fill(fur).frame(width: 12, height: 9)
+                Capsule().fill(fur).frame(width: 12, height: 9)
+            }
+            .offset(y: 28)
+
+            // 扫帚（举在右侧，节奏性地扫地）
+            ZStack {
+                Capsule()
+                    .fill(wood)
+                    .frame(width: 4, height: 40)
+                    .offset(y: -8)
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Theme.accent)
+                    .frame(width: 16, height: 12)
+                    .offset(y: 16)
+            }
+            .rotationEffect(.degrees(Double(broom) * 26), anchor: .bottom)
+            .offset(x: 32, y: 2)
+
+            // 头
+            ZStack {
+                // 耳朵
+                ForEach([-1, 1], id: \.self) { side in
+                    EarShape()
+                        .fill(shade)
+                        .frame(width: 20, height: 17)
+                        .rotationEffect(.degrees(Double(side) * 16))
+                        .offset(x: CGFloat(side) * 13, y: -17)
+                }
+                Circle()
+                    .fill(LinearGradient(colors: [fur, fur],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(width: 44, height: 44)
+
+                // 眼睛
+                HStack(spacing: 11) {
+                    eye
+                    eye
+                }
+                .offset(y: -1)
+
+                // 腮红
+                HStack(spacing: 24) {
+                    Ellipse().fill(blush.opacity(0.75)).frame(width: 7, height: 4)
+                    Ellipse().fill(blush.opacity(0.75)).frame(width: 7, height: 4)
+                }
+                .offset(y: 9)
+
+                // 鼻子
+                Triangle().fill(blush)
+                    .frame(width: 6, height: 4)
+                    .rotationEffect(.degrees(180))
+                    .offset(y: 6)
+            }
+            .offset(y: -14 + hop * -1.5)
+        }
+    }
+
+    private var eye: some View {
+        Capsule()
+            .fill(ink)
+            .frame(width: 6, height: blink ? 1.6 : 9)
+            .animation(.easeInOut(duration: 0.08), value: blink)
+    }
+}
+
+struct EarShape: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY),
+                       control: CGPoint(x: r.maxX, y: r.minY + r.height * 0.55))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY),
+                       control: CGPoint(x: r.midX, y: r.maxY - r.height * 0.15))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct Triangle: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct KindRow: View {
     let kind: ItemKind
     let count: Int

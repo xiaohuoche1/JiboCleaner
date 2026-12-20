@@ -85,7 +85,9 @@ jobs:
           need JiboCleaner/ScanViewModel.swift 'beginBackgroundTask'
           need JiboCleaner/ContentView.swift 'ringGradient'
           need JiboCleaner/Models.swift 'enum VersionCompare'
-          need JiboCleaner/App.swift 'JIBOCLEANER-1.1.1-FULLDISK-BACKGROUND'
+          need JiboCleaner/App.swift 'JIBOCLEANER-1.1.2-FULLDISK-BACKGROUND'
+          need JiboCleaner/ContentView.swift 'MascotStage'
+          need JiboCleaner/ContentView.swift 'TimelineView'
           [ "$fail" -eq 0 ] || exit 1
           echo "源码自检通过"
 
