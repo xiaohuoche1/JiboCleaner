@@ -325,6 +325,10 @@ struct ContentView: View {
 
             livePills
 
+            MascotStage(fps: 20, busy: true)
+                .frame(height: 84)
+                .padding(.top, -6)
+
             if vm.hasBackgroundTime {
                 Text("后台执行权已持有：离开 App 仍会继续，系统收权时自动暂停")
                     .font(.system(size: 10))
@@ -655,6 +659,11 @@ struct ContentView: View {
 /// 首页空闲态的活体装饰。纯 SwiftUI 矢量绘制，不用图片资源；
 /// 位置/朝向/弹跳/眨眼/尾巴全部由 TimelineView 一个时间轴驱动，开销只有几十个路径。
 struct MascotStage: View {
+    /// 扫描中降到 20fps，省电也不跟扫描线程抢 CPU
+    var fps: Double = 30
+    /// 忙碌形态：走得更急、扫帚挥得更快，扫描进行中它也在干活
+    var busy: Bool = false
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -668,15 +677,17 @@ struct MascotStage: View {
                     .frame(width: 92, height: 92)
                     .position(x: w / 2, y: geo.size.height - 46)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / max(8, fps))) { context in
                     let t = context.date.timeIntervalSince1970
-                    let walk = CGFloat(sin(t * 0.46))        // 左右巡逻（两端自然减速）
-                    let walkV = CGFloat(cos(t * 0.46))       // 朝向：按速度方向翻转
-                    let hop = max(0, CGFloat(sin(t * 3.4)))  // 只向上蹦，不往地下钻
+                    let walkRate = busy ? 0.66 : 0.46
+                    let beatRate = busy ? 5.4 : 3.4
+                    let walk = CGFloat(sin(t * walkRate))        // 左右巡逻（两端自然减速）
+                    let walkV = CGFloat(cos(t * walkRate))       // 朝向：按速度方向翻转
+                    let hop = max(0, CGFloat(sin(t * beatRate))) // 只向上蹦，不往地下钻
                     let blinkPhase = t.truncatingRemainder(dividingBy: 3.6)
-                    let blink = blinkPhase > 3.42            // 每 3.6s 眨一下
-                    let tail = CGFloat(sin(t * 4.4)) * 0.5
-                    let broom = CGFloat(sin(t * 3.4 + 0.9)) * 0.35
+                    let blink = blinkPhase > 3.42                // 每 3.6s 眨一下
+                    let tail = CGFloat(sin(t * (busy ? 6.2 : 4.4))) * 0.5
+                    let broom = CGFloat(sin(t * beatRate + 0.9)) * (busy ? 0.5 : 0.35)
 
                     ZStack {
                         // 地面投影：跳起来时变小变淡
