@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 // MARK: - 扫描引擎（全盘 · 可暂停 · 可续扫）
 /// 只在后台线程推进；暂停 / 取消只翻转标志位，不跨线程改队列。
@@ -16,6 +17,17 @@ final class ScanEngine: @unchecked Sendable {
     private static let cacheDirNames: Set<String> = ["Caches", "cache", "caches", "tmp", "Temp", "temp", "CodeCache", "GPUCache", "ShaderCache", "CachedData", "image_cache", "ImageCache", "SDWebImageCache", "Kingfisher", "YYCache", "AFNetworking"]
     /// 重复文件不参与的类型：成品包、二进制、配置
     private static let dupSkipExts: Set<String> = ["ipa", "deb", "dylib", "plist", "app", "framework", "dmg", "zip"]
+    /// 超过 800MB 的单文件不进重复比对：读它一次就要几十秒，收益极低
+    static let dupMaxFileSize: Int64 = 800 * 1024 * 1024
+    /// 照片/视频/录音/系统日志这些目录里的同尺寸大文件极多，哈希代价高且误报多，直接排除
+    static let dupSkipPrefixes: [String] = [
+        "/private/var/mobile/Media/DCIM",
+        "/private/var/mobile/Media/PhotoData",
+        "/private/var/mobile/Media/Recordings",
+        "/private/var/db/diagnostics",
+        "/private/var/log",
+        "/private/var/mobile/Library/Logs"
+    ]
 
     /// 不含可清理物、但体量巨大的子树，直接剪掉。preboot 在下面单独处理（越狱根要留着）。
     private static let pruneStatic: Set<String> = [
@@ -62,6 +74,11 @@ final class ScanEngine: @unchecked Sendable {
 
     private struct DupCand { let path: String; let size: Int64; let mtime: Date; let name: String }
     private var dupCandidates: [DupCand] = []
+    /// 重复分析的真实进度（字节），驱动进度条 78%→97% 段
+    private var dupTotal: Int64 = 1
+    private var dupDone: Int64 = 0
+    /// 内存接近上限时提前收工，宁可少几组重复也不让进程被杀
+    private(set) var trimmedByMemory = false
 
     // MARK: 跨线程标志
     private let stateLock = NSLock()
@@ -143,69 +160,80 @@ final class ScanEngine: @unchecked Sendable {
     private func scan(names: [String], frame: Frame, progress: (ScanProgress) -> Void) {
         for name in names {
             if !pauseGate() { return }
-            let raw = frame.path == "/" ? "/" + name : frame.path + "/" + name
-            let path = ScanEngine.canonical(raw)
-            if seen.contains(path) { continue }
-            seen.insert(path)
-
-            if pruneExtra.contains(path) { continue }
-            if ScanEngine.pruneStatic.contains(path.lowercased()) { continue }
-            if isPrunedPrefork(path) { continue }
-
-            // iOS 的 /var、/tmp、/etc 都是符号链接：必须解析后继续，否则全盘扫描会跳过整个 /var。
-            if let attrs = try? fm.attributesOfItem(atPath: path),
-               attrs[.type] as? FileAttributeType == .typeSymbolicLink {
-                let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-                let realKey = ScanEngine.canonical(real)
-                if realKey == path || seen.contains(realKey) { continue }
-                var realIsDir: ObjCBool = false
-                guard fm.fileExists(atPath: real, isDirectory: &realIsDir), realIsDir.boolValue else { continue }
-                seen.insert(realKey)
-                if ScanEngine.pruneStatic.contains(realKey.lowercased()) { continue }
-                if isPrunedPrefork(realKey) { continue }
-                queue.append(Frame(path: realKey, depth: frame.depth + 1))
-                continue
+            // 关键：每个条目一个 autoreleasepool。全盘几十万次 attribute/URL/String
+            // 产生的临时对象若挂在后台队列的隐式池上，会一直涨到 3GB 被 jetsam 杀。
+            autoreleasepool {
+                step(name: name, frame: frame, progress: progress)
             }
+        }
+    }
 
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+    private func step(name: String, frame: Frame, progress: (ScanProgress) -> Void) {
+        let raw = frame.path == "/" ? "/" + name : frame.path + "/" + name
+        let path = ScanEngine.canonical(raw)
+        if seen.contains(path) { return }
+        seen.insert(path)
 
-            if isDir.boolValue {
-                // 孤儿容器：App 已卸载但数据容器还在
-                if let orphan = orphanContainer(path) {
-                    if config.kinds.contains(.orphan) {
-                        record(orphan)
-                        emit(progress, phase: "全盘扫描", currentPath: path)
-                    }
-                    continue
+        if pruneExtra.contains(path) { return }
+        if ScanEngine.pruneStatic.contains(path.lowercased()) { return }
+        if isPrunedPrefork(path) { return }
+
+        // 一次 stat 拿到 类型 / 大小 / 时间，避免对每个文件 stat 两遍（全盘就是几十万次多余系统调用）
+        guard let attrs = try? fm.attributesOfItem(atPath: path) else { return }
+        let ftype = attrs[.type] as? FileAttributeType
+
+        // iOS 的 /var、/tmp、/etc 都是符号链接：必须解析后继续，否则全盘扫描会跳过整个 /var。
+        if ftype == .typeSymbolicLink {
+            let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            let realKey = ScanEngine.canonical(real)
+            if realKey == path || seen.contains(realKey) { return }
+            var realIsDir: ObjCBool = false
+            guard fm.fileExists(atPath: real, isDirectory: &realIsDir), realIsDir.boolValue else { return }
+            seen.insert(realKey)
+            if ScanEngine.pruneStatic.contains(realKey.lowercased()) { return }
+            if isPrunedPrefork(realKey) { return }
+            queue.append(Frame(path: realKey, depth: frame.depth + 1))
+            return
+        }
+        guard ftype == .typeDirectory || ftype == .typeRegular else { return }
+
+        if ftype == .typeDirectory {
+            // 孤儿容器：App 已卸载但数据容器还在
+            if let orphan = orphanContainer(path) {
+                if config.kinds.contains(.orphan) {
+                    record(orphan)
+                    emit(progress, phase: "全盘扫描", currentPath: path)
                 }
-                if ScanEngine.cacheDirNames.contains(name) {
-                    if let item = makeCacheItem(path: path, name: name),
-                       config.kinds.contains(item.kind), item.size >= config.minSize {
-                        record(item)
-                        emit(progress, phase: "全盘扫描", currentPath: path)
-                        continue
-                    }
+                return
+            }
+            if ScanEngine.cacheDirNames.contains(name) {
+                if let item = makeCacheItem(path: path, name: name),
+                   config.kinds.contains(item.kind), item.size >= config.minSize {
+                    record(item)
+                    emit(progress, phase: "全盘扫描", currentPath: path)
+                    return
                 }
-                queue.append(Frame(path: path, depth: frame.depth + 1))
-            } else {
-                let attrs = try? fm.attributesOfItem(atPath: path)
-                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                let mtime = (attrs?[.modificationDate] as? Date) ?? Date()
-                if let item = classify(path: path, name: name, size: size, mtime: mtime) {
-                    if config.kinds.contains(item.kind), item.size >= config.minSize {
-                        record(item)
-                        if found.count % 200 == 0 {
-                            emit(progress, phase: "全盘扫描", currentPath: path)
-                        }
-                    }
-                } else if config.detectDuplicates, size >= 2 * 1024 * 1024,
-                          dupCandidates.count < 20000, ScanEngine.isUserWritable(path) {
-                    let ext = (name.lowercased() as NSString).pathExtension
-                    if !ScanEngine.dupSkipExts.contains(ext) {
-                        dupCandidates.append(DupCand(path: path, size: size, mtime: mtime, name: name))
-                    }
+            }
+            queue.append(Frame(path: path, depth: frame.depth + 1))
+            return
+        }
+
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date) ?? Date()
+        if let item = classify(path: path, name: name, size: size, mtime: mtime) {
+            if config.kinds.contains(item.kind), item.size >= config.minSize {
+                record(item)
+                if found.count % 200 == 0 {
+                    emit(progress, phase: "全盘扫描", currentPath: path)
                 }
+            }
+        } else if config.detectDuplicates, size >= 2 * 1024 * 1024,
+                  size <= ScanEngine.dupMaxFileSize,
+                  dupCandidates.count < 12000, ScanEngine.isUserWritable(path) {
+            let ext = (name.lowercased() as NSString).pathExtension
+            if !ScanEngine.dupSkipExts.contains(ext),
+               !ScanEngine.dupSkipPrefixes.contains(where: { path.hasPrefix($0) }) {
+                dupCandidates.append(DupCand(path: path, size: size, mtime: mtime, name: name))
             }
         }
     }
@@ -323,16 +351,24 @@ final class ScanEngine: @unchecked Sendable {
         guard dupCandidates.count > 1 else { return }
         var bySize: [Int64: [DupCand]] = [:]
         for c in dupCandidates { bySize[c.size, default: []].append(c) }
+
+        // 只有「大小相同」才可能是重复：先按计划量算出要读多少字节，用于真实进度
+        var planned: Int64 = 0
+        for (_, group) in bySize where group.count > 1 { planned += group.reduce(0) { $0 + $1.size } }
+        dupTotal = max(1, planned)
+        dupDone = 0
         var hashed: Int64 = 0
-        let budget: Int64 = 3 * 1024 * 1024 * 1024
+        let budget: Int64 = 1200 * 1024 * 1024      // 全量哈希预算 1.2GB，防止无限读盘
+        let memoryCeilingMB = 900                    // 自身占用超过 900MB 立刻收工，绝不碰 3GB 线
 
         for (size, group) in bySize where group.count > 1 {
             if isCancelledNow || !pauseGate() { return }
-            if hashed > budget { break }
+            if hashed > budget || trimmedByMemory { break }
             var byHead: [String: [DupCand]] = [:]
             for c in group {
                 if isCancelledNow || !pauseGate() { return }
-                guard let h = hashFile(c.path, limit: 65536) else { continue }
+                let h: String? = autoreleasepool { hashFile(c.path, limit: 65536) }
+                guard let h = h else { continue }
                 byHead[h, default: []].append(c)
                 hashed += min(65536, size)
             }
@@ -340,11 +376,19 @@ final class ScanEngine: @unchecked Sendable {
                 var exact: [String: [DupCand]] = [:]
                 for c in sub {
                     if isCancelledNow || !pauseGate() { return }
+                    if footprintMB() > memoryCeilingMB { trimmedByMemory = true; break }
                     if hashed > budget { break }
-                    guard let h = hashFile(c.path, limit: nil) else { continue }
-                    exact[h, default: []].append(c)
-                    hashed += size
+                    let h: String? = autoreleasepool { hashFile(c.path, limit: nil) }
+                    dupDone += c.size
+                    if let h = h {
+                        exact[h, default: []].append(c)
+                        hashed += size
+                    }
+                    emit(progress, phase: "比对重复文件",
+                         currentPath: c.name,
+                         fraction: dupFraction())
                 }
+                if trimmedByMemory { break }
                 for same in exact.values where same.count > 1 {
                     guard let keep = same.max(by: { $0.mtime < $1.mtime }) else { continue }
                     let keepName = (keep.path as NSString).lastPathComponent
@@ -358,8 +402,32 @@ final class ScanEngine: @unchecked Sendable {
                     }
                 }
             }
-            emit(progress, phase: "分析重复文件", currentPath: "已比对 \(hashed / 1048576) MB")
+            emit(progress, phase: "比对重复文件",
+                 currentPath: "已比对 \(hashed / 1048576) MB",
+                 fraction: dupFraction(), force: true)
         }
+        if trimmedByMemory {
+            emit(progress, phase: "重复分析已提前收工", currentPath: "内存接近上限，先出结果",
+                 fraction: dupFraction(), force: true)
+        }
+    }
+
+    private func dupFraction() -> Double {
+        guard dupTotal > 0 else { return 0.8 }
+        return min(1, Double(dupDone) / Double(dupTotal))
+    }
+
+    /// 当前进程物理占用（MB）；取不到时返回 -1，调用方跳过护栏
+    private func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { p in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), p, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return -1 }
+        return Int(info.phys_footprint / (1024 * 1024))
     }
 
     private func hashFile(_ path: String, limit: Int?) -> String? {
@@ -368,7 +436,7 @@ final class ScanEngine: @unchecked Sendable {
         var hasher = SHA256()
         var remaining = limit ?? Int.max
         while remaining > 0 {
-            let n = min(1024 * 1024, remaining)
+            let n = Swift.min(256 * 1024, remaining)
             let chunk = fh.readData(ofLength: n)
             if chunk.isEmpty { break }
             hasher.update(data: chunk)
@@ -378,10 +446,21 @@ final class ScanEngine: @unchecked Sendable {
     }
 
     // MARK: 进度（4Hz 节流，避免刷爆主线程）
-    private func emit(_ progress: (ScanProgress) -> Void, phase: String, currentPath: String, force: Bool = false) {
+    private func emit(_ progress: (ScanProgress) -> Void,
+                      phase: String,
+                      currentPath: String,
+                      fraction: Double? = nil,
+                      force: Bool = false) {
         let now = Date().timeIntervalSince1970
         if !force && now - lastEmit < 0.25 { return }
         lastEmit = now
+        // 阶段权重：遍历 0→78%，重复比对 78→97%，归组收尾到 100%
+        let overall: Double
+        if let f = fraction {
+            overall = 0.78 + 0.19 * f
+        } else {
+            overall = 0.02 + 0.76 * rawWalkFraction()
+        }
         progress(ScanProgress(phase: phase,
                               scanned: found.count,
                               currentPath: currentPath,
@@ -389,7 +468,14 @@ final class ScanEngine: @unchecked Sendable {
                               visitedDirs: dirsVisited,
                               queued: queue.count > head ? queue.count - head : 0,
                               isPaused: isPausedNow,
-                              counts: kindCounts))
+                              counts: kindCounts,
+                              fraction: min(1, max(0, overall))))
+    }
+
+    private func rawWalkFraction() -> Double {
+        let total = Double(dirsVisited + (queue.count - head))
+        guard total > 0 else { return 1 }
+        return min(1, Double(dirsVisited) / total)
     }
 
     // MARK: 归组

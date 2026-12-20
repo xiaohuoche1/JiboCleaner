@@ -233,6 +233,8 @@ struct ScanProgress {
     var isPaused: Bool = false
     /// 各分类实时数量，扫描页胶囊用
     var counts: [ItemKind: Int] = [:]
+    /// 引擎给出的整体进度（0…1，已含阶段权重）
+    var fraction: Double = 0
 
     /// 已遍历 / (已遍历 + 待扫)：进度环估算值
     var rawFraction: Double {

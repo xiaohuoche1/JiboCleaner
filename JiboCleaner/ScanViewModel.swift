@@ -112,7 +112,7 @@ final class ScanViewModel: ObservableObject {
                     guard let self, self.scanning, self.generation == gen else { return }
                     self.progress = p
                     // 单调不回退，避免队列增长时进度条来回跳
-                    let target = min(0.95, p.rawFraction)
+                    let target = min(0.97, p.fraction)
                     if target > self.barFraction { self.barFraction = target }
                 }
             }
