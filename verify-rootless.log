@@ -1,0 +1,23 @@
+DEB  com.zaka.jibocleaner_1.1.0_iphoneos-arm64.deb  880180B
+  文件名含架构 iphoneos-arm64
+  --- control ---
+  Package: com.zaka.jibocleaner
+  Name: JiboCleaner
+  Description: Full-disk scan for IPA, DEB, cache, log and temp files, with background resume
+  Maintainer: Jibo
+  Author: Jibo
+  Section: Utilities
+  Depends: firmware (>= 15.0)
+  Architecture: iphoneos-arm64
+  Version: 1.1.0
+  Installed-Size: 1300
+  control 字段与维护脚本权限 OK
+  载荷顶层: ['.', 'var']
+  载荷前缀符合 rootless 方案
+  Info.plist version=1.1.0 MinimumOSVersion=15.0
+  Mach-O cputype=arm64 subtype=0x00000000 size=569856B
+  构建标记 / 能力标记 / 后台符号 / 无旧实现 全部通过
+
+com.zaka.jibocleaner_1.1.0_iphoneos-arm64.deb	880180B	sha256=79cd64b306ee8d14c65d9eebe16751fb4cfccd42782d459a4324fc5131b8e708
+门禁通过: rootless / iphoneos-arm64 / prefix='var/jb'
+APP_BIN_SHA256=3f03a30516530b6974a1d503d4e394d7c2d3d3a4e2a928fc5ba765e8d39ce29d
