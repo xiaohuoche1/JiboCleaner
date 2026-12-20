@@ -1,0 +1,23 @@
+DEB  com.zaka.jibocleaner_1.1.2_iphoneos-arm64.deb  892794B
+  文件名含架构 iphoneos-arm64
+  --- control ---
+  Package: com.zaka.jibocleaner
+  Name: 季伯清道夫
+  Description: 全盘扫描清理工具（IPA/DEB/缓存/日志/孤儿容器/残留插件/dpkg缓存/重复文件），支持后台续扫
+  Maintainer: 季伯腾
+  Author: 季伯腾
+  Section: Utilities
+  Depends: firmware (>= 15.0)
+  Architecture: iphoneos-arm64
+  Version: 1.1.2
+  Installed-Size: 1356
+  control 字段与维护脚本权限 OK
+  载荷顶层: ['.', 'var']
+  载荷前缀符合 rootless 方案
+  Info.plist version=1.1.2 MinimumOSVersion=15.0
+  Mach-O cputype=arm64 subtype=0x00000000 size=629232B
+  构建标记 / 能力标记 / 后台符号 / 无旧实现 全部通过
+
+com.zaka.jibocleaner_1.1.2_iphoneos-arm64.deb	892794B	sha256=4ceeb73ec0c8b7142b5645555b8c326bbdc6bdd7980a0a0d2759148dfeedfd8f
+门禁通过: rootless / iphoneos-arm64 / prefix='var/jb'
+APP_BIN_SHA256=5ef6ed6aee50690798e398e3ca58d7d860530e5f0cb3920839ffed70fea64639
