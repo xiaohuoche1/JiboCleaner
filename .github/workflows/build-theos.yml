@@ -218,6 +218,13 @@ jobs:
           git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/xiaohuoche1/jibo-repo.git" "$TMP"
           mkdir -p "$TMP/debs"
           cp "$OUTFILE" "$TMP/debs/"
+          # 源里只保留最新一版：本次包以外的同项目旧包全部删掉（APT 只认最高版本，留着只是占体积）
+          for old in "$TMP/debs"/JiboCleaner-*.deb; do
+            [ -e "$old" ] || continue
+            [ "$(basename "$old")" = "$OUTFILE" ] && continue
+            rm -f "$old"
+            echo "移除旧包 $(basename "$old")"
+          done
           cd "$TMP"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
