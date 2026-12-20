@@ -85,7 +85,9 @@ jobs:
           need JiboCleaner/ScanViewModel.swift 'beginBackgroundTask'
           need JiboCleaner/ContentView.swift 'ringGradient'
           need JiboCleaner/Models.swift 'enum VersionCompare'
-          need JiboCleaner/App.swift 'JIBOCLEANER-1.1.5-FULLDISK-BACKGROUND'
+          need JiboCleaner/App.swift 'JIBOCLEANER-1.2.0-FULLDISK-BACKGROUND'
+          need JiboCleaner/Models.swift 'enum ScanCache'
+          need JiboCleaner/ScanViewModel.swift 'func exportReport'
           need JiboCleaner/ContentView.swift 'var busy: Bool'
           need JiboCleaner/ScanViewModel.swift 'func reset()'
           need JiboCleaner/ContentView.swift 'homeButton'
@@ -199,6 +201,31 @@ jobs:
               raise SystemExit("可执行文件里没有 entitlements，装上去是沙盒态")
           PY
           shasum -a 256 "$OUT" | tee "$OUT.sha256"
+
+      # 门禁全绿就往「季伯」源里推一个，手机上刷新源即可升级
+      - name: 发布到季伯源
+        if: steps.gate.outputs.rc == '0'
+        env:
+          TOKEN: ${{ secrets.REPO_PUSH_TOKEN }}
+          SCHEME: ${{ matrix.scheme }}
+        run: |
+          set -euo pipefail
+          OUTFILE="JiboCleaner-${APP_VERSION}-test-${SCHEME}.deb"
+          if [ ! -f "$OUTFILE" ]; then echo "没有产物，跳过发布"; exit 0; fi
+          if [ -z "${TOKEN:-}" ]; then echo "缺少 REPO_PUSH_TOKEN，跳过发布"; exit 0; fi
+          TMP="$RUNNER_TEMP/jibo-repo"
+          rm -rf "$TMP"
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/xiaohuoche1/jibo-repo.git" "$TMP"
+          mkdir -p "$TMP/debs"
+          cp "$OUTFILE" "$TMP/debs/"
+          cd "$TMP"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add debs
+          if git diff --cached --quiet; then echo "源里已是同版本，跳过"; exit 0; fi
+          git commit -m "auto: 季伯清道夫 ${APP_VERSION} (${SCHEME})"
+          git push origin HEAD:main
+          echo "已发布到季伯源：debs/$OUTFILE"
 
       - name: 推送交付/诊断分支
         if: always()

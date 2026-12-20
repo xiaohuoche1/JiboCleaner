@@ -489,25 +489,7 @@ final class ScanEngine: @unchecked Sendable {
 
     // MARK: 归组
     private func buildResult() -> ScanResult {
-        var r = ScanResult()
-        r.dirs = dirsVisited
-        let items = found.sorted { $0.size > $1.size }
-        r.items = items
-        r.byKind = Dictionary(grouping: items, by: { $0.kind })
-        r.totalSize = items.reduce(Int64(0)) { $0 + $1.size }
-        var groups: [ItemGroup] = []
-        for kind in [ItemKind.ipa, .deb] {
-            let list = r.byKind[kind] ?? []
-            let keyed = Dictionary(grouping: list, by: { $0.groupKey.isEmpty ? $0.path : $0.groupKey })
-            for (key, g) in keyed where g.count > 1 {
-                groups.append(ItemGroup(kind: kind,
-                                        key: key,
-                                        title: g.first?.displayName ?? key,
-                                        items: g.sorted { $0.mtime > $1.mtime }))
-            }
-        }
-        r.groups = groups.sorted { $0.totalSize > $1.totalSize }
-        return r
+        ScanResult.make(items: found, dirs: dirsVisited)
     }
 
     // MARK: 单文件分类

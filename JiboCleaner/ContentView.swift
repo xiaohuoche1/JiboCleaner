@@ -41,6 +41,7 @@ struct ContentView: View {
     @State private var kindActive = false
     @State private var groupActive = false
     @State private var showTrash = false
+    @State private var shareItem: ShareItem?
 
     var body: some View {
         NavigationView {
@@ -404,6 +405,9 @@ struct ContentView: View {
                 if let r = vm.result, !r.complete {
                     incompleteBanner
                 }
+                if vm.isCached {
+                    cachedBanner
+                }
                 if !vm.lastBatch.isEmpty {
                     undoBar
                 }
@@ -418,6 +422,9 @@ struct ContentView: View {
             .padding(.bottom, 110)
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.url])
+        }
         .overlay(alignment: .top) {
             if let t = vm.toast {
                 Text(t)
@@ -459,6 +466,35 @@ struct ContentView: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.accent.opacity(0.25), lineWidth: 1))
+    }
+
+    private var cachedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.accent2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("显示上次的扫描结果")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(cachedLine)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.sub)
+            }
+            Spacer()
+            Button("重扫") { vm.rescan() }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+    }
+
+    private var cachedLine: String {
+        guard let d = vm.cachedAt else { return "24 小时内的结果，未重新扫描" }
+        let f = DateFormatter()
+        f.dateFormat = "M月d日 HH:mm"
+        return "\(f.string(from: d)) 的结果，24 小时内有效"
     }
 
     private var incompleteBanner: some View {
@@ -602,6 +638,21 @@ struct ContentView: View {
     // MARK: 底部操作条
     private var bottomBar: some View {
         HStack(spacing: 12) {
+            Button {
+                if vm.exportReport() != nil, let url = vm.shareURL {
+                    shareItem = ShareItem(url: url)
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.sub)
+                    .padding(.vertical, 14)
+                    .padding(.horizontal, 14)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.result == nil)
+
             Button { showTrash = true; vm.refreshTrash() } label: {
                 Image(systemName: "trash.slash")
                     .font(.system(size: 15))
@@ -655,6 +706,22 @@ struct ContentView: View {
 }
 
 // MARK: - 分类行
+// MARK: - 系统分享面板（导出报告用）
+struct ShareItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
 // MARK: - 氛围小动物：扫地小猫
 /// 首页空闲态的活体装饰。纯 SwiftUI 矢量绘制，不用图片资源；
 /// 位置/朝向/弹跳/眨眼/尾巴全部由 TimelineView 一个时间轴驱动，开销只有几十个路径。

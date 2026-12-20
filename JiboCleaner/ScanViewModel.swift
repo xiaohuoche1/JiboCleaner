@@ -27,6 +27,11 @@ final class ScanViewModel: ObservableObject {
     @Published private(set) var lastBatch: [TrashEntry] = []
     /// 剩余时间文案
     @Published private(set) var etaText: String = ""
+    /// 当前展示的是不是缓存结果，以及缓存产生时间
+    @Published private(set) var isCached = false
+    @Published private(set) var cachedAt: Date?
+    /// 导出报告后待分享的文件
+    @Published var shareURL: URL?
 
     private var task: Task<Void, Never>?
     private var engine: ScanEngine?
@@ -50,6 +55,12 @@ final class ScanViewModel: ObservableObject {
         TrashStore.shared.purgeOld(days: 7)
         trashEntries = TrashStore.shared.entries
         trashBytes = TrashStore.shared.totalBytes
+        // 24 小时内的上次结果直接展示，省掉一次全盘等待
+        if let cached = ScanCache.load() , !cached.items.isEmpty {
+            result = cached
+            isCached = true
+            cachedAt = ScanCache.cachedDate()
+        }
     }
 
     // MARK: 生命周期绑定
@@ -124,6 +135,7 @@ final class ScanViewModel: ObservableObject {
         barFraction = 0
 
         mode = selected
+        isCached = false
         startedAt = Date()
         etaText = ""
         lastBatch = []
@@ -151,6 +163,9 @@ final class ScanViewModel: ObservableObject {
                 out.elapsed = Date().timeIntervalSince(self.startedAt ?? Date())
                 self.refreshTrash()
                 self.result = out
+                self.isCached = false
+                self.cachedAt = out.items.isEmpty ? nil : Date()
+                if !out.items.isEmpty { ScanCache.save(out) }
                 self.scanning = false
                 self.paused = false
                 self.engine = nil
@@ -200,6 +215,9 @@ final class ScanViewModel: ObservableObject {
         barFraction = 0
         etaText = ""
         errorText = nil
+        isCached = false
+        cachedAt = nil
+        ScanCache.clear()
     }
 
     func rescan() {
@@ -317,6 +335,65 @@ final class ScanViewModel: ObservableObject {
         toast = "已恢复 \(ok) 项，重扫一次即可重新看到"
         clearToastLater()
     }
+
+    /// 导出可读报告到 Documents，返回文件路径用于分享
+    @discardableResult
+    func exportReport() -> URL? {
+        guard let r = result else { return nil }
+        var lines: [String] = []
+        lines.append("季伯清道夫 扫描报告")
+        lines.append("生成时间：\(Self.fmt.string(from: Date()))")
+        if isCached, let d = cachedAt {
+            lines.append("结果来源：缓存（\(Self.fmt.string(from: d))）")
+        }
+        lines.append("档位：\(r.modeTitle.isEmpty ? "未知" : r.modeTitle)")
+        lines.append("耗时：\(Int(r.elapsed.rounded())) 秒 · 遍历 \(r.dirs) 个目录")
+        lines.append("完整：\(r.complete ? "是" : "否（被中断）")")
+        lines.append("合计：\(ByteFmt.string(r.totalSize)) · \(r.items.count) 项")
+        lines.append("")
+
+        for k in ItemKind.allCases {
+            let list = r.items(for: k)
+            guard !list.isEmpty else { continue }
+            lines.append("== \(k.rawValue) · \(list.count) 项 · \(ByteFmt.string(r.size(for: k))) ==")
+            for it in list.prefix(500) {
+                lines.append("  \(ByteFmt.string(it.size))\t\(it.path)")
+            }
+            if list.count > 500 { lines.append("  … 另有 \(list.count - 500) 项未列出") }
+            lines.append("")
+        }
+
+        if !r.groups.isEmpty {
+            lines.append("== 同包多版本 ==")
+            for g in r.groups {
+                lines.append("  \(g.title) · \(g.items.count) 个版本 · \(ByteFmt.string(g.totalSize))")
+                for it in g.items {
+                    lines.append("    [\(it.versionString.isEmpty ? "?" : it.versionString)] \(it.path)")
+                }
+            }
+        }
+
+        let text = lines.joined(separator: "\n")
+        let name = "JiboCleaner-report-\(Int(Date().timeIntervalSince1970)).txt"
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let dir = dir else { return nil }
+        let url = dir.appendingPathComponent(name)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            shareURL = url
+            return url
+        } catch {
+            toast = "导出失败：\(error.localizedDescription)"
+            clearToastLater()
+            return nil
+        }
+    }
+
+    private static let fmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
 
     func emptyTrash() {
         let freed = TrashStore.shared.empty()

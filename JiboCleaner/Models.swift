@@ -360,6 +360,108 @@ struct ScanResult {
     var dirs: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
+
+    /// 统一归组：扫描引擎与缓存回填都走这里，保证两条路径结果一模一样
+    static func make(items raw: [ScanItem],
+                     complete: Bool = true,
+                     modeTitle: String = "",
+                     elapsed: Double = 0,
+                     dirs: Int = 0) -> ScanResult {
+        var r = ScanResult()
+        let items = raw.sorted { $0.size > $1.size }
+        r.items = items
+        r.byKind = Dictionary(grouping: items, by: { $0.kind })
+        r.totalSize = items.reduce(Int64(0)) { $0 + $1.size }
+        r.complete = complete
+        r.modeTitle = modeTitle
+        r.elapsed = elapsed
+        r.dirs = dirs
+        var groups: [ItemGroup] = []
+        for kind in [ItemKind.ipa, .deb] {
+            let list = r.byKind[kind] ?? []
+            let keyed = Dictionary(grouping: list, by: { $0.groupKey.isEmpty ? $0.path : $0.groupKey })
+            for (key, g) in keyed where g.count > 1 {
+                groups.append(ItemGroup(kind: kind,
+                                        key: key,
+                                        title: g.first?.displayName ?? key,
+                                        items: g.sorted { $0.mtime > $1.mtime }))
+            }
+        }
+        r.groups = groups.sorted { $0.totalSize > $1.totalSize }
+        return r
+    }
+}
+
+// MARK: - 结果缓存（下次进来直接看上次结果，不用重扫）
+struct CachedItem: Codable {
+    var path: String
+    var size: Int64
+    var kind: String
+    var mtime: Date
+    var groupKey: String
+    var displayName: String
+    var subtitle: String
+    var versionString: String
+}
+
+struct CachedScan: Codable {
+    var date: Date
+    var modeTitle: String
+    var elapsed: Double
+    var dirs: Int
+    var complete: Bool
+    var items: [CachedItem]
+}
+
+enum ScanCache {
+    static let base = "/private/var/mobile/Library/JiboCleaner"
+    static var fileURL: URL { URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("last-scan.json") }
+
+    static func save(_ r: ScanResult) {
+        let cached = CachedScan(date: Date(),
+                                modeTitle: r.modeTitle,
+                                elapsed: r.elapsed,
+                                dirs: r.dirs,
+                                complete: r.complete,
+                                items: r.items.map {
+                                    CachedItem(path: $0.path, size: $0.size, kind: $0.kind.rawValue,
+                                               mtime: $0.mtime, groupKey: $0.groupKey,
+                                               displayName: $0.displayName,
+                                               subtitle: $0.subtitle,
+                                               versionString: $0.versionString)
+                                })
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        guard let d = try? enc.encode(cached) else { return }
+        try? FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
+        try? d.write(to: fileURL, options: .atomic)
+    }
+
+    static func load(maxAge: TimeInterval = 24 * 3600) -> ScanResult? {
+        guard let d = try? Data(contentsOf: fileURL) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        guard let c = try? dec.decode(CachedScan.self, from: d) else { return nil }
+        guard Date().timeIntervalSince(c.date) < maxAge else { return nil }
+        let items = c.items.compactMap { ci -> ScanItem? in
+            guard let k = ItemKind(rawValue: ci.kind) else { return nil }
+            return ScanItem(path: ci.path, size: ci.size, kind: k, mtime: ci.mtime,
+                            groupKey: ci.groupKey, displayName: ci.displayName,
+                            subtitle: ci.subtitle, versionString: ci.versionString)
+        }
+        return ScanResult.make(items: items, complete: c.complete,
+                               modeTitle: c.modeTitle, elapsed: c.elapsed, dirs: c.dirs)
+    }
+
+    /// 缓存时间戳（结果页横幅用）
+    static func cachedDate() -> Date? {
+        guard let d = try? Data(contentsOf: fileURL) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        return (try? dec.decode(CachedScan.self, from: d))?.date
+    }
+
+    static func clear() { try? FileManager.default.removeItem(at: fileURL) }
 }
 
 struct ScanProgress {
