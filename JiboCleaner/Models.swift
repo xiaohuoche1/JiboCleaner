@@ -368,6 +368,8 @@ struct ScanResult {
     var modeTitle: String = ""
     var elapsed: Double = 0
     var dirs: Int = 0
+    /// 插件注入目录检查了几处（0 = 这台机器上没找到插件目录）
+    var tweakDirs: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
 
@@ -376,7 +378,8 @@ struct ScanResult {
                      complete: Bool = true,
                      modeTitle: String = "",
                      elapsed: Double = 0,
-                     dirs: Int = 0) -> ScanResult {
+                     dirs: Int = 0,
+                     tweakDirs: Int = 0) -> ScanResult {
         var r = ScanResult()
         let items = raw.sorted { $0.size > $1.size }
         r.items = items
@@ -386,6 +389,7 @@ struct ScanResult {
         r.modeTitle = modeTitle
         r.elapsed = elapsed
         r.dirs = dirs
+        r.tweakDirs = tweakDirs
         var groups: [ItemGroup] = []
         for kind in [ItemKind.ipa, .deb] {
             let list = r.byKind[kind] ?? []
@@ -416,6 +420,7 @@ struct CachedItem: Codable {
 
 struct CachedScan: Codable {
     var date: Date
+    var tweakDirs: Int = 0
     var modeTitle: String
     var elapsed: Double
     var dirs: Int
@@ -429,6 +434,7 @@ enum ScanCache {
 
     static func save(_ r: ScanResult) {
         let cached = CachedScan(date: Date(),
+                                tweakDirs: r.tweakDirs,
                                 modeTitle: r.modeTitle,
                                 elapsed: r.elapsed,
                                 dirs: r.dirs,
@@ -460,7 +466,8 @@ enum ScanCache {
                             subtitle: ci.subtitle, versionString: ci.versionString)
         }
         return ScanResult.make(items: items, complete: c.complete,
-                               modeTitle: c.modeTitle, elapsed: c.elapsed, dirs: c.dirs)
+                               modeTitle: c.modeTitle, elapsed: c.elapsed, dirs: c.dirs,
+                               tweakDirs: c.tweakDirs)
     }
 
     /// 缓存时间戳（结果页横幅用）

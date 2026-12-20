@@ -441,7 +441,14 @@ struct ContentView: View {
     private func metaLine(_ r: ScanResult) -> String {
         let secs = Int(r.elapsed.rounded())
         let time = secs < 60 ? "\(secs) 秒" : "\(secs / 60) 分 \(secs % 60) 秒"
-        return "\(r.modeTitle)扫描 · \(time) · 遍历 \(r.dirs) 个目录"
+        var line = "\(r.modeTitle)扫描 · \(time) · 遍历 \(r.dirs) 个目录"
+        let residue = r.items(for: .zombie).count + r.items(for: .pluginResidue).count
+        if r.tweakDirs > 0 {
+            line += " · 插件目录 \(r.tweakDirs) 处，残留 \(residue) 项"
+        } else {
+            line += " · 未找到插件注入目录"
+        }
+        return line
     }
 
     private var undoBar: some View {

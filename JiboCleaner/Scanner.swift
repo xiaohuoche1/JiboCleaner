@@ -54,6 +54,33 @@ final class ScanEngine: @unchecked Sendable {
         return resolved
     }()
 
+    /// 插件注入目录：旧式 MobileSubstrate 与 ellekit（Dopamine / RootHide 现在是 usr/lib/TweakInject）
+    static let tweakDirCandidates: [String] = {
+        var d = ["/Library/MobileSubstrate/DynamicLibraries",
+                 "/usr/lib/TweakInject",
+                 "/var/jb/Library/MobileSubstrate/DynamicLibraries",
+                 "/var/jb/usr/lib/TweakInject"]
+        if let jb = ScanEngine.jbRoot {
+            d.append(jb + "/Library/MobileSubstrate/DynamicLibraries")
+            d.append(jb + "/usr/lib/TweakInject")
+        }
+        return d
+    }()
+
+    /// 真实存在的插件目录（用于检测，以及结果页说明「查了几处」）
+    static func existingTweakDirs() -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for d in tweakDirCandidates {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue else { continue }
+            let real = URL(fileURLWithPath: d).resolvingSymlinksInPath().path
+            guard seen.insert(real).inserted else { continue }
+            out.append(d)
+        }
+        return out
+    }
+
     static func virtualJB(_ path: String) -> String {
         guard let root = jbRoot, !root.isEmpty, path.hasPrefix(root + "/") else { return path }
         return "/var/jb" + String(path.dropFirst(root.count))
@@ -80,6 +107,8 @@ final class ScanEngine: @unchecked Sendable {
     private var dupTotal: Int64 = 1
     private var dupDone: Int64 = 0
     private var bigFileCount = 0
+    /// 本次实际检查到的插件注入目录数量
+    private var tweakDirsChecked = 0
     /// 内存接近上限时提前收工，宁可少几组重复也不让进程被杀
     private(set) var trimmedByMemory = false
 
@@ -296,10 +325,10 @@ final class ScanEngine: @unchecked Sendable {
     }
 
     private func loadZombieTweaks() {
-        var dirs = ["/Library/MobileSubstrate/DynamicLibraries", "/var/jb/Library/MobileSubstrate/DynamicLibraries"]
-        if let jb = ScanEngine.jbRoot { dirs.append(jb + "/Library/MobileSubstrate/DynamicLibraries") }
+        let dirs = ScanEngine.existingTweakDirs()
+        tweakDirsChecked = dirs.count
         var seenBase = Set<String>()
-        for dir in Set(dirs) {
+        for dir in dirs {
             guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for name in names where name.hasSuffix(".plist") {
                 let base = String(name.dropLast(6))
@@ -330,9 +359,9 @@ final class ScanEngine: @unchecked Sendable {
 
     /// 插件残留的第二、三类：dylib 还在但没人调用它；设置面板还挂在系统设置里但插件本体已经没了
     private func loadStrayPluginArtifacts() {
-        var dlDirs = ["/Library/MobileSubstrate/DynamicLibraries", "/var/jb/Library/MobileSubstrate/DynamicLibraries"]
-        if let jb = ScanEngine.jbRoot { dlDirs.append(jb + "/Library/MobileSubstrate/DynamicLibraries") }
+        let dlDirs = ScanEngine.existingTweakDirs()
         var dlSet = Set(dlDirs)
+        if tweakDirsChecked == 0 { tweakDirsChecked = dlDirs.count }
 
         // 先把所有 .dylib / .plist 的基名收齐
         var dylibStems = Set<String>()
@@ -605,7 +634,7 @@ final class ScanEngine: @unchecked Sendable {
 
     // MARK: 归组
     private func buildResult() -> ScanResult {
-        ScanResult.make(items: found, dirs: dirsVisited)
+        ScanResult.make(items: found, dirs: dirsVisited, tweakDirs: tweakDirsChecked)
     }
 
     // MARK: 单文件分类
