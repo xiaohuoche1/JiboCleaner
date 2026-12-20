@@ -44,23 +44,11 @@ JiboCleaner_XCODEFLAGS = \
 
 include $(THEOS_MAKE_PATH)/xcodeproj.mk
 
-# 打包前：纠正维护脚本权限 + 给 App 主二进制注入 entitlements。
-# 少了 ldid 这一步，装到越狱机上就是沙盒态，扫不出全盘（probe exists=0）。
+# 打包前：纠正维护脚本权限（git 不保存可执行位，dpkg 会以 bad permissions 拒绝打包）
 before-package::
 	@if [ -d "$(THEOS_LAYOUT_DIR)/DEBIAN" ]; then \
 		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/postinst" 2>/dev/null || true; \
 		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/prerm" 2>/dev/null || true; \
 		chmod 0755 "$(THEOS_LAYOUT_DIR)/DEBIAN/postrm" 2>/dev/null || true; \
 		echo "layout/DEBIAN 维护脚本权限已纠正为 0755"; \
-	fi
-	@APP="$(THEOS_STAGING_DIR)$(JiboCleaner_INSTALL_PATH)/JiboCleaner.app"; \
-	if [ -d "$$APP" ]; then \
-		if command -v ldid >/dev/null 2>&1; then \
-			ldid -S JiboCleaner/JiboCleaner.entitlements "$$APP/JiboCleaner" && \
-			echo "ldid 已注入 entitlements: $$APP"; \
-		else \
-			echo "警告: 未找到 ldid，App 将不带 entitlements"; \
-		fi; \
-	else \
-		echo "警告: 暂存目录里没有 $$APP"; \
 	fi
