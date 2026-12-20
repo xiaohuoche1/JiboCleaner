@@ -332,6 +332,8 @@ final class ScanViewModel: ObservableObject {
         for e in lastBatch where TrashStore.shared.restore(e) { ok += 1 }
         lastBatch = []
         refreshTrash()
+        ScanCache.clear()
+        isCached = false
         toast = "已恢复 \(ok) 项，重扫一次即可重新看到"
         clearToastLater()
     }
@@ -405,6 +407,7 @@ final class ScanViewModel: ObservableObject {
 
     func restore(_ entry: TrashEntry) {
         let ok = TrashStore.shared.restore(entry)
+        if ok { ScanCache.clear() }
         refreshTrash()
         toast = ok ? "已恢复 \(entry.name)" : "恢复失败：\(entry.name)"
         clearToastLater()
@@ -447,6 +450,7 @@ final class ScanViewModel: ObservableObject {
                 return ng
             }
             result = nr
+            if nr.items.isEmpty { ScanCache.clear() } else { ScanCache.save(nr) }
         }
         selectedPaths = []
     }

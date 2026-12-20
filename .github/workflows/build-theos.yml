@@ -85,7 +85,7 @@ jobs:
           need JiboCleaner/ScanViewModel.swift 'beginBackgroundTask'
           need JiboCleaner/ContentView.swift 'ringGradient'
           need JiboCleaner/Models.swift 'enum VersionCompare'
-          need JiboCleaner/App.swift 'JIBOCLEANER-1.2.0-FULLDISK-BACKGROUND'
+          need JiboCleaner/App.swift 'JIBOCLEANER-1.2.1-FULLDISK-BACKGROUND'
           need JiboCleaner/Models.swift 'enum ScanCache'
           need JiboCleaner/ScanViewModel.swift 'func exportReport'
           need JiboCleaner/ContentView.swift 'var busy: Bool'
