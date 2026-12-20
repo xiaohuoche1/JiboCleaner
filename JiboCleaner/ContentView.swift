@@ -60,7 +60,7 @@ struct ContentView: View {
                 hiddenLinks
             }
             .navigationBarTitle("季伯清道夫", displayMode: .inline)
-            .navigationBarItems(trailing: trailingButton)
+            .navigationBarItems(leading: homeButton, trailing: trailingButton)
         }
         .navigationViewStyle(.stack)
         .tint(Theme.accent)
@@ -101,6 +101,24 @@ struct ContentView: View {
 
     private func openKind(_ k: ItemKind) { goKind = k; kindActive = true }
     private func openGroup(_ g: ItemGroup) { goGroup = g; groupActive = true }
+
+    /// 结果页专用：清掉结果回到首页，否则扫完之后就再也回不到首页了
+    @ViewBuilder
+    private var homeButton: some View {
+        if vm.result != nil && !vm.scanning {
+            Button { vm.reset() } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 13))
+                    Text("首页")
+                        .font(.system(size: 13))
+                }
+                .foregroundStyle(Theme.accent)
+            }
+        } else {
+            EmptyView()
+        }
+    }
 
     @ViewBuilder
     private var trailingButton: some View {
@@ -396,6 +414,24 @@ struct ContentView: View {
             .padding(.bottom, 110)
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
+        .overlay(alignment: .top) {
+            if let t = vm.toast {
+                Text(t)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Theme.accent))
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func metaLine(_ r: ScanResult) -> String {
+        let secs = Int(r.elapsed.rounded())
+        let time = secs < 60 ? "\(secs) 秒" : "\(secs / 60) 分 \(secs % 60) 秒"
+        return "\(r.modeTitle)扫描 · \(time) · 遍历 \(r.dirs) 个目录"
     }
 
     private var undoBar: some View {
@@ -452,6 +488,12 @@ struct ContentView: View {
             Text("可清理 \(vm.result?.items.count ?? 0) 项")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.sub)
+
+            if let r = vm.result, !r.modeTitle.isEmpty {
+                Text(metaLine(r))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.sub.opacity(0.75))
+            }
 
             if vm.selectedCount > 0 {
                 VStack(spacing: 6) {
@@ -605,17 +647,6 @@ struct ContentView: View {
         .padding(.top, 8)
         .padding(.bottom, 8)
         .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            if let t = vm.toast {
-                Text(t)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Theme.accent))
-                    .offset(y: -42)
-            }
-        }
     }
 }
 
@@ -948,6 +979,8 @@ extension ItemKind {
 // MARK: - 字节格式化
 enum ByteFmt {
     static func string(_ b: Int64) -> String {
+        if b <= 0 { return "0 B" }
+        if b < 1024 { return "\(b) B" }
         let f = ByteCountFormatter()
         f.countStyle = .file
         f.allowedUnits = [.useKB, .useMB, .useGB]

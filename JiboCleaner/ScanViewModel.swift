@@ -147,6 +147,9 @@ final class ScanViewModel: ObservableObject {
                 guard let self, self.generation == gen else { return }
                 var out = r
                 out.complete = !wasCancelled && !wasPaused
+                out.modeTitle = selected.title
+                out.elapsed = Date().timeIntervalSince(self.startedAt ?? Date())
+                self.refreshTrash()
                 self.result = out
                 self.scanning = false
                 self.paused = false
@@ -178,6 +181,27 @@ final class ScanViewModel: ObservableObject {
     }
 
     /// 重扫：旧扫描直接作废，不落结果
+    /// 回到首页：清掉本次结果与勾选，保留回收站
+    func reset() {
+        if scanning {
+            generation += 1
+            engine?.cancel()
+            endBackgroundTime()
+            task?.cancel()
+            task = nil
+            engine = nil
+        }
+        scanning = false
+        paused = false
+        result = nil
+        selectedPaths = []
+        lastBatch = []
+        progress = ScanProgress()
+        barFraction = 0
+        etaText = ""
+        errorText = nil
+    }
+
     func rescan() {
         if scanning {
             generation += 1
@@ -217,7 +241,8 @@ final class ScanViewModel: ObservableObject {
         guard let r = result else { return }
         selectedPaths = Set(
             r.items
-                .filter { $0.kind.defaultSelected && ScanEngine.isDeletable($0) }
+                // 0 字节的空文件勾了也腾不出空间，只会让「已选 N 项 · 0 B」看起来像 bug
+                .filter { $0.kind.defaultSelected && $0.size > 0 && ScanEngine.isDeletable($0) }
                 .map { $0.path }
         )
     }

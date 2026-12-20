@@ -490,6 +490,7 @@ final class ScanEngine: @unchecked Sendable {
     // MARK: 归组
     private func buildResult() -> ScanResult {
         var r = ScanResult()
+        r.dirs = dirsVisited
         let items = found.sorted { $0.size > $1.size }
         r.items = items
         r.byKind = Dictionary(grouping: items, by: { $0.kind })

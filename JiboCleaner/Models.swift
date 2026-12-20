@@ -354,6 +354,10 @@ struct ScanResult {
     var totalSize: Int64 = 0
     /// 本次扫描是否完整走完（false = 被停止或后台超时中断，结果不完整）
     var complete: Bool = true
+    /// 结果页展示用：档位名 / 耗时秒 / 遍历目录数
+    var modeTitle: String = ""
+    var elapsed: Double = 0
+    var dirs: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
 }
