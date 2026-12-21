@@ -1,6 +1,48 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Filza 跳转
+enum FilzaBridge {
+    /// 长按条目跳 Filza。三种写法依次降级，全失败就把路径复制走，绝不让用户点了没反应。
+    static func open(_ path: String, done: @escaping (Bool) -> Void) {
+        let p = path.hasPrefix("/") ? path : "/" + path
+        let encoded = p.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? p
+
+        // 1) 定位到文件本身
+        if let url = URL(string: "filza://view" + encoded) {
+            UIApplication.shared.open(url, options: [:]) { ok in
+                if ok { DispatchQueue.main.async { done(true) }; return }
+                // 2) 退一步：定位到所在目录
+                let dir = (p as NSString).deletingLastPathComponent
+                let dirEnc = dir.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? dir
+                if let u2 = URL(string: "filza://view" + dirEnc) {
+                    UIApplication.shared.open(u2, options: [:]) { ok2 in
+                        if ok2 { DispatchQueue.main.async { done(true) }; return }
+                        // 3) 只打开 Filza
+                        if let u3 = URL(string: "filza://") {
+                            UIApplication.shared.open(u3, options: [:]) { ok3 in
+                                DispatchQueue.main.async {
+                                    if !ok3 { UIPasteboard.general.string = p }
+                                    done(false)
+                                }
+                            }
+                        } else {
+                            UIPasteboard.general.string = p
+                            DispatchQueue.main.async { done(false) }
+                        }
+                    }
+                } else {
+                    UIPasteboard.general.string = p
+                    DispatchQueue.main.async { done(false) }
+                }
+            }
+        } else {
+            UIPasteboard.general.string = p
+            done(false)
+        }
+    }
+}
+
 // MARK: - 某分类下的全部文件
 struct ItemListView: View {
     let kind: ItemKind
@@ -92,6 +134,15 @@ struct ItemListView: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
     }
 
+    private func openInFilza(_ item: ScanItem) {
+        FilzaBridge.open(item.path) { ok in
+            if !ok {
+                vm.toast = "没找到 Filza，路径已复制"
+                vm.clearToastLater()
+            }
+        }
+    }
+
     private var rowsCard: some View {
         LazyVStack(spacing: 0) {
             ForEach(filtered) { item in
@@ -99,7 +150,8 @@ struct ItemListView: View {
                         selected: vm.isSelected(item),
                         locked: ScanEngine.isDeletionProtected(item),
                         toggle: { vm.toggle(item) },
-                        reveal: { vm.reveal(item) })
+                        reveal: { vm.reveal(item) },
+                        filza: { openInFilza(item) })
                 if item.id != filtered.last?.id {
                     Divider().background(Theme.line).padding(.leading, 40)
                 }
@@ -134,6 +186,7 @@ struct ItemRow: View {
     let locked: Bool
     let toggle: () -> Void
     let reveal: () -> Void
+    var filza: () -> Void = {}
 
     private var dateStr: String {
         let f = DateFormatter()
@@ -189,6 +242,19 @@ struct ItemRow: View {
         .padding(.vertical, 11)
         .padding(.horizontal, 14)
         .contentShape(Rectangle())
+        .contextMenu {
+            Button { filza() } label: {
+                Label("用 Filza 打开", systemImage: "folder.fill")
+            }
+            Button { reveal() } label: {
+                Label("复制完整路径", systemImage: "doc.on.doc")
+            }
+            if !locked {
+                Button { toggle() } label: {
+                    Label(selected ? "取消勾选" : "勾选此项", systemImage: selected ? "circle" : "checkmark.circle")
+                }
+            }
+        }
     }
 }
 
@@ -207,6 +273,15 @@ struct GroupView: View {
         var g = group
         g.items = liveItems
         return g
+    }
+
+    private func openInFilza(_ item: ScanItem) {
+        FilzaBridge.open(item.path) { ok in
+            if !ok {
+                vm.toast = "没找到 Filza，路径已复制"
+                vm.clearToastLater()
+            }
+        }
     }
 
     var body: some View {
@@ -266,7 +341,8 @@ struct GroupView: View {
                                     selected: vm.isSelected(item),
                                     locked: ScanEngine.isDeletionProtected(item),
                                     toggle: { vm.toggle(item) },
-                                    reveal: { vm.reveal(item) })
+                                    reveal: { vm.reveal(item) },
+                                    filza: { openInFilza(item) })
                             if item.id != liveGroup.olderItems.last?.id {
                                 Divider().background(Theme.line).padding(.leading, 40)
                             }

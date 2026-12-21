@@ -58,5 +58,12 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>filza</string>
+		<string>sileo</string>
+		<string>zbra</string>
+		<string>cydia</string>
+	</array>
 </dict>
 </plist>
