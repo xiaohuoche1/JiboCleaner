@@ -393,6 +393,25 @@ final class TrashStore {
         persist()
     }
 
+    /// 全部恢复：逐条走 restoreDetailed 的同一套逻辑（含原位置不可写时的降级），
+    /// 成功一条就从索引里去掉一条，失败的把原因带回去。
+    func restoreAllDetailed(onProgress: ((Int, Int) -> Void)? = nil) -> (ok: Int, failed: [(String, String)]) {
+        let snapshot = entries
+        var ok = 0
+        var failed: [(String, String)] = []
+        for (i, e) in snapshot.enumerated() {
+            onProgress?(i, snapshot.count)
+            let r = restoreDetailed(e)
+            if r.ok {
+                ok += 1
+            } else {
+                failed.append((e.name, r.message))
+            }
+        }
+        onProgress?(snapshot.count, snapshot.count)
+        return (ok, failed)
+    }
+
     /// 只从列表里去掉这条记录（文件已经在别处被清掉时用）
     func dropEntry(_ entry: TrashEntry) {
         removeEntry(entry)

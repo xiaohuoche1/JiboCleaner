@@ -496,6 +496,35 @@ final class ScanViewModel: ObservableObject {
         }
     }
 
+    func restoreAll() {
+        guard !trashBusy, !trashEntries.isEmpty else { return }
+        let total = trashEntries.count
+        trashBusy = true
+        trashProgress = "正在恢复 0/\(total)"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = TrashStore.shared.restoreAllDetailed { done, all in
+                Task { @MainActor in self.trashProgress = "正在恢复 \(done)/\(all)" }
+            }
+            Task { @MainActor in
+                self.trashBusy = false
+                self.trashProgress = ""
+                self.lastBatch = []
+                self.refreshTrash()
+                if res.ok > 0 {
+                    ScanCache.clear()
+                    self.isCached = false
+                }
+                if res.failed.isEmpty {
+                    self.toast = "已全部恢复 \(res.ok) 项"
+                } else {
+                    let why = res.failed.first.map { "\($0.0.prefix(8))：\($0.1)" } ?? ""
+                    self.toast = "恢复 \(res.ok)/\(total) 项，\(res.failed.count) 项失败 — \(why)"
+                }
+                self.clearToastLater(res.failed.isEmpty ? 4 : 8)
+            }
+        }
+    }
+
     func dropTrashEntry(_ entry: TrashEntry) {
         TrashStore.shared.dropEntry(entry)
         refreshTrash()

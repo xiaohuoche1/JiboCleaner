@@ -1013,6 +1013,13 @@ struct TrashView: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.white)
                                 Spacer()
+                                Button("全部恢复") { vm.restoreAll() }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.accent2)
+                                    .disabled(vm.trashBusy)
+                                Text("·")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.sub)
                                 Button("全部清空") { vm.emptyTrash() }
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.danger)
