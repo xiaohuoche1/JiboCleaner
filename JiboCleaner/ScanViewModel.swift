@@ -332,6 +332,18 @@ final class ScanViewModel: ObservableObject {
         return items.allSatisfy { selectedPaths.contains($0.path) }
     }
 
+    /// 一次性勾选/取消某组条目（App 分组视图用）
+    func toggleAll(_ items: [ScanItem]) {
+        guard !items.isEmpty else { return }
+        let paths = items.map { $0.path }
+        let allOn = paths.allSatisfy { selectedPaths.contains($0) }
+        if allOn {
+            for p in paths { selectedPaths.remove(p) }
+        } else {
+            for p in paths { selectedPaths.insert(p) }
+        }
+    }
+
     func toggleKind(_ kind: ItemKind) {
         guard let r = result else { return }
         let items = r.items(for: kind)

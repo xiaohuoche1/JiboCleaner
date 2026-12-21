@@ -110,6 +110,8 @@ struct ScanItem: Identifiable, Hashable {
     var subtitle: String = ""
     /// 解析出的版本号（仅 ipa / deb），用于「同包多版本」按版本判新旧
     var versionString: String = ""
+    /// 归属 App 的 bundle id（空 = 共享/系统，不属于某个 App）
+    var owner: String = ""
     var url: URL { URL(fileURLWithPath: path) }
     static func == (a: ScanItem, b: ScanItem) -> Bool { a.path == b.path && a.size == b.size }
     func hash(into h: inout Hasher) { h.combine(path); h.combine(size) }
@@ -539,6 +541,17 @@ struct ScanResult {
     /// 增量扫描跳过了多少棵未变子树
     var skippedDirs: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
+
+    /// 按归属 App 聚合（App 分组视图用）
+    func appBuckets(minCount: Int = 1) -> [AppBucket] {
+        var map: [String: [ScanItem]] = [:]
+        for it in items {
+            map[it.owner, default: []].append(it)
+        }
+        var out = map.map { AppBucket(owner: $0.key, items: $0.value) }
+        out = out.filter { $0.items.count >= minCount }
+        return out.sorted { $0.totalSize > $1.totalSize }
+    }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
 
     /// 统一归组：扫描引擎与缓存回填都走这里，保证两条路径结果一模一样
@@ -578,6 +591,7 @@ struct ScanResult {
 
 // MARK: - 结果缓存（下次进来直接看上次结果，不用重扫）
 struct CachedItem: Codable {
+    var owner: String?
     var path: String
     var size: Int64
     var kind: String
@@ -610,7 +624,8 @@ enum ScanCache {
                                 dirs: r.dirs,
                                 complete: r.complete,
                                 items: r.items.map {
-                                    CachedItem(path: $0.path, size: $0.size, kind: $0.kind.rawValue,
+                                    CachedItem(owner: $0.owner,
+                                               path: $0.path, size: $0.size, kind: $0.kind.rawValue,
                                                mtime: $0.mtime, groupKey: $0.groupKey,
                                                displayName: $0.displayName,
                                                subtitle: $0.subtitle,
@@ -631,9 +646,11 @@ enum ScanCache {
         guard Date().timeIntervalSince(c.date) < maxAge else { return nil }
         let items = c.items.compactMap { ci -> ScanItem? in
             guard let k = ItemKind(rawValue: ci.kind) else { return nil }
-            return ScanItem(path: ci.path, size: ci.size, kind: k, mtime: ci.mtime,
-                            groupKey: ci.groupKey, displayName: ci.displayName,
-                            subtitle: ci.subtitle, versionString: ci.versionString)
+            var it = ScanItem(path: ci.path, size: ci.size, kind: k, mtime: ci.mtime,
+                              groupKey: ci.groupKey, displayName: ci.displayName,
+                              subtitle: ci.subtitle, versionString: ci.versionString)
+            it.owner = ci.owner ?? ""
+            return it
         }
         return ScanResult.make(items: items, complete: c.complete,
                                modeTitle: c.modeTitle, elapsed: c.elapsed, dirs: c.dirs,
@@ -856,6 +873,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.3", title: "按 App 看占用", items: [
+            "结果页可切「按 App」：把同一 App 的缓存、残留、容器合到一行，按占用排序",
+            "容器 UUID 自动反查 bundle id，不再是一堆乱码",
+            "点进去能看这个 App 的所有清理项，支持全选、长按跳 Filza"
+        ]),
         ReleaseNote(version: "1.5.2", title: "首页不再挤", items: [
             "首页改成可滚动布局，吉祥物回到内容末尾，不再被裁掉半只",
             "圆环、间距、字号整体收一档，一屏能看全主要按钮"
@@ -987,5 +1009,20 @@ struct CleanRootCache: Codable {
             if p == "/" { break }
         }
         return false
+    }
+}
+
+
+// MARK: - 按 App 分组
+struct AppBucket: Identifiable {
+    let owner: String
+    var items: [ScanItem]
+    var id: String { owner }
+    var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
+    var title: String { owner.isEmpty ? "共享 / 未归属" : owner }
+    /// 显示名：优先取容器里读到的 App 名，没有就用 bundle id 的末段
+    var subtitle: String {
+        let kinds = Set(items.map { $0.kind }).sorted { $0.rawValue < $1.rawValue }
+        return "\(items.count) 项 · \(kinds.prefix(3).map { $0.rawValue }.joined(separator: " / "))"
     }
 }

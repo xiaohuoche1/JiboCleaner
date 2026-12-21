@@ -42,6 +42,9 @@ struct ContentView: View {
     @State private var groupActive = false
     @State private var showTrash = false
     @State private var showWhatsNew = false
+    /// 结果页视图：0 = 按类型，1 = 按 App
+    @State private var groupMode = 1
+    @State private var bucketShown: AppBucket?
     @State private var whatsNew: [ReleaseNote] = []
 
     var body: some View {
@@ -90,6 +93,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showWhatsNew) {
             WhatsNewView(notes: whatsNew) { showWhatsNew = false }
+        }
+        .sheet(item: $bucketShown) { b in
+            AppBucketView(bucket: b, vm: vm)
         }
         .alert("确认删除", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
@@ -481,7 +487,12 @@ struct ContentView: View {
                     undoBar
                 }
                 summaryCard
-                kindSection
+                groupSwitch
+                if groupMode == 0 {
+                    kindSection
+                } else {
+                    appSection
+                }
                 if let gs = vm.result?.groups, !gs.isEmpty {
                     versionSection(groups: gs)
                 }
@@ -641,6 +652,84 @@ struct ContentView: View {
         let total = Double(vm.result?.totalSize ?? 0)
         guard total > 0 else { return 0 }
         return min(1, Double(vm.selectedSize) / total)
+    }
+
+    // MARK: 分组切换
+    private var groupSwitch: some View {
+        HStack(spacing: 4) {
+            groupTab("按类型", 0)
+            groupTab("按 App", 1)
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 1))
+    }
+
+    private func groupTab(_ title: String, _ value: Int) -> some View {
+        Button { groupMode = value } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(groupMode == value ? Color(red: 0.01, green: 0.06, blue: 0.08) : Theme.sub)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(groupMode == value ? AnyShapeStyle(Theme.hGradient) : AnyShapeStyle(Color.clear))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 按 App 分组列表
+    private var appSection: some View {
+        let buckets = vm.result?.appBuckets(minCount: 1) ?? []
+        return VStack(spacing: 0) {
+            if buckets.isEmpty {
+                Text("这次没扫到能归属到具体 App 的内容")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.sub)
+                    .padding(.vertical, 18)
+            }
+            ForEach(buckets) { b in
+                Button { bucketShown = b } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Theme.accent.opacity(0.14))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: b.owner.isEmpty ? "square.stack.3d.up" : "app.badge")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(b.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(b.subtitle)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.sub)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Text(ByteFmt.string(b.totalSize))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.sub)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.sub.opacity(0.6))
+                    }
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if b.id != buckets.last?.id {
+                    Divider().background(Theme.line).padding(.leading, 62)
+                }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.card))
     }
 
     // MARK: 分类列表
@@ -1821,5 +1910,92 @@ struct CleanParticles: View {
         }
         .frame(width: diameter, height: diameter)
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 单个 App 的清理项
+struct AppBucketView: View {
+    let bucket: AppBucket
+    @ObservedObject var vm: ScanViewModel
+    @Environment(\.presentationMode) private var presentation
+    @State private var toast = ""
+
+    private var items: [ScanItem] { bucket.items.sorted { $0.size > $1.size } }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        header
+                        ForEach(items) { item in
+                            ItemRow(item: item,
+                                    selected: vm.isSelected(item),
+                                    locked: ScanEngine.isDeletionProtected(item),
+                                    toggle: { vm.toggle(item) },
+                                    reveal: { vm.reveal(item) },
+                                    filza: {
+                                        FilzaBridge.open(item.path) { ok in
+                                            if !ok { UIPasteboard.general.string = item.path; toast = " Filza 打不开，路径已复制" }
+                                        }
+                                    })
+                            .padding(.horizontal, 12)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 30)
+                }
+            }
+            .navigationBarTitle(bucket.title, displayMode: .inline)
+            .navigationBarItems(trailing: Button("关闭") { presentation.wrappedValue.dismiss() }
+                                    .foregroundStyle(Theme.accent))
+            .overlay(alignment: .top) {
+                if !toast.isEmpty {
+                    Text(toast)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(Theme.accent))
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(ByteFmt.string(bucket.totalSize))
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.textGradient)
+                Text("\(bucket.items.count) 项")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.sub)
+                Spacer()
+                Button { vm.toggleAll(bucket.items) } label: {
+                    let allOn = bucket.items.allSatisfy { vm.isSelected($0) }
+                    Text(allOn ? "取消全选" : "全选")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().stroke(Theme.accent.opacity(0.5), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+            Text(bucket.owner.isEmpty ? "这些内容找不到归属 App，通常是共享缓存、下载包或系统临时文件"
+                                      : "bundle id：\(bucket.owner)")
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.sub)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
     }
 }

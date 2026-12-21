@@ -135,6 +135,8 @@ final class ScanEngine: @unchecked Sendable {
     private var lastEmit: TimeInterval = 0
 
     private var installedIDs: Set<String> = []
+    /// 容器 UUID（大写）-> bundle id：App 分组视图据此把一堆 UUID 归到同一个 App
+    private var containerOwners: [String: String] = [:]
     private var pruneExtra: Set<String> = []
 
     private struct DupCand { let path: String; let size: Int64; let mtime: Date; let name: String }
@@ -359,6 +361,8 @@ final class ScanEngine: @unchecked Sendable {
 
     private func record(_ item: ScanItem) {
         if WhitelistStore.shared.contains(item.path) { return }
+        var item = item
+        if item.owner.isEmpty { item.owner = ownerOf(item.path) }
         found.append(item)
         bytesTotal += item.size
         kindCounts[item.kind, default: 0] += 1
@@ -378,6 +382,7 @@ final class ScanEngine: @unchecked Sendable {
         // 老版本可能把 lists / archives 整目录删过，这里先补回来，Sileo 才能正常刷新
         ScanEngine.ensureAptSkeleton()
         loadInstalledApps()
+        loadContainerOwners()
         loadAppResidue()
         loadZombieTweaks()
         loadStrayPluginArtifacts()
@@ -408,7 +413,8 @@ final class ScanEngine: @unchecked Sendable {
                 let inner = root + "/" + uuid
                 guard let apps = try? fm.contentsOfDirectory(atPath: inner) else { continue }
                 for a in apps where a.hasSuffix(".app") {
-                    readBundleID(inner + "/" + a + "/Info.plist")
+                    let bid = readBundleID(inner + "/" + a + "/Info.plist")
+                    if let bid, !bid.isEmpty { containerOwners[uuid.uppercased()] = bid }
                 }
             }
         }
@@ -426,11 +432,51 @@ final class ScanEngine: @unchecked Sendable {
         }
     }
 
-    private func readBundleID(_ plist: String) {
+    /// Data 容器与 AppGroup 的目录名也是 UUID，metadata 里写着它属于哪个 App
+    private func loadContainerOwners() {
+        for base in ["/private/var/mobile/Containers/Data/Application",
+                     "/private/var/mobile/Containers/Shared/AppGroup"] {
+            guard let names = try? fm.contentsOfDirectory(atPath: base) else { continue }
+            for n in names where !n.hasPrefix(".") {
+                let meta = base + "/" + n + "/.com.apple.mobile_container_manager.metadata.plist"
+                guard containerOwners[n.uppercased()] == nil,
+                      let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
+                      let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                      let bid = pl["MCMMetadataIdentifier"] as? String, !bid.isEmpty else { continue }
+                containerOwners[n.uppercased()] = bid
+            }
+        }
+    }
+
+    /// 推出这条清理项属于哪个 App（bundle id）；判断不出来就返回空
+    private func ownerOf(_ path: String) -> String {
+        let low = path.lowercased()
+        // 1) 容器路径：按 UUID 反查
+        if low.contains("/containers/") {
+            for part in low.split(separator: "/") {
+                if let bid = containerOwners[String(part).uppercased()] { return bid }
+            }
+        }
+        // 2) 路径里直接带 bundle id 的目录（Caches/com.xxx、Preferences/com.xxx.plist）
+        for part in path.split(separator: "/").reversed() {
+            var name = String(part)
+            if name.hasSuffix(".plist") { name = String(name.dropLast(6)) }
+            if name.contains(".") && !name.contains("-") && name.count > 4,
+               name.range(of: "^[A-Za-z0-9._]+$", options: .regularExpression) != nil,
+               name.contains(".com") || name.hasPrefix("com.") || name.hasPrefix("group.") || name.hasPrefix("org.") || name.hasPrefix("me.") || name.hasPrefix("net.") {
+                return name
+            }
+        }
+        return ""
+    }
+
+    @discardableResult
+    private func readBundleID(_ plist: String) -> String? {
         guard let d = try? Data(contentsOf: URL(fileURLWithPath: plist), options: .mappedIfSafe),
               let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
-              let bid = pl["CFBundleIdentifier"] as? String else { return }
+              let bid = pl["CFBundleIdentifier"] as? String else { return nil }
         installedIDs.insert(bid.lowercased())
+        return bid
     }
 
     private func loadZombieTweaks() {
