@@ -58,6 +58,23 @@ final class ScanViewModel: ObservableObject {
         guard let r = result else { return 0 }
         return r.items.filter { selectedPaths.contains($0.path) }.reduce(0) { $0 + $1.size }
     }
+    /// 勾选里最需要提醒的一条风险（nil = 全是常规项）
+    var selectedRiskNote: String? {
+        selectedItems.compactMap { ScanEngine.riskNote($0) }.first
+    }
+    var selectedRiskCount: Int {
+        selectedItems.filter { ScanEngine.riskNote($0) != nil }.count
+    }
+
+    /// 删除确认框正文（含风险提示）
+    var deleteConfirmMessage: String {
+        var body = "将永久删除 \(ByteFmt.string(selectedSize)) 的文件。\n\n系统区、越狱核心、dpkg 数据库一律受保护，不参与删除。"
+        if let risk = selectedRiskNote {
+            body = "注意：选中的 \(selectedCount) 项里有 \(selectedRiskCount) 项可能影响使用：\n\(risk)\n\n" + body
+        }
+        return body
+    }
+
     var selectedItems: [ScanItem] {
         guard let r = result else { return [] }
         return r.items.filter { selectedPaths.contains($0.path) }
@@ -124,6 +141,9 @@ final class ScanViewModel: ObservableObject {
         }
     }
 
+    /// 下一次扫描强制忽略增量缓存
+    private var forceFullOnce = false
+
     private func endBackgroundTime() {
         guard backgroundToken != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundToken)
@@ -153,7 +173,9 @@ final class ScanViewModel: ObservableObject {
         startedAt = Date()
         etaText = ""
         lastBatch = []
-        let engine = ScanEngine(config: selected.config)
+        let skip = (forceFullOnce || !selected.config.useIncremental) ? [:] : CleanRootCache.load()
+        forceFullOnce = false
+        let engine = ScanEngine(config: selected.config, skipRoots: skip)
         self.engine = engine
 
         task = Task.detached(priority: .userInitiated) { [weak self] in
@@ -180,6 +202,9 @@ final class ScanViewModel: ObservableObject {
                 self.isCached = false
                 self.cachedAt = out.items.isEmpty ? nil : Date()
                 if !out.items.isEmpty { ScanCache.save(out) }
+                if !wasCancelled, let roots = engine.makeCleanRoots() {
+                    CleanRootCache.save(roots)
+                }
                 self.scanning = false
                 self.paused = false
                 self.engine = nil
@@ -207,6 +232,12 @@ final class ScanViewModel: ObservableObject {
         paused = false
         progress.isPaused = false
         progress.phase = "正在停止"
+    }
+
+    /// 忽略增量缓存，整盘硬扫一遍（长按扫描按钮触发）
+    func startFullRescan() {
+        forceFullOnce = true
+        scan(mode: .full)
     }
 
     /// 重扫：旧扫描直接作废，不落结果
@@ -384,7 +415,7 @@ final class ScanViewModel: ObservableObject {
                 self.trashBusy = false
                 if msg.isEmpty {
                     TrashStore.shared.dropEntry(entry)
-                    self.toast = "已彻底删除 \(entry.name.prefix(8))"
+                    self.toast = "已彻底删除 \(entry.label.isEmpty ? String(entry.name.prefix(8)) : entry.label)"
                 } else {
                     self.toast = "删除失败：\(msg)"
                 }

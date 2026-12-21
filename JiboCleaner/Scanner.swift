@@ -145,6 +145,13 @@ final class ScanEngine: @unchecked Sendable {
     private var bigFileCount = 0
     /// 本次实际检查到的插件注入目录数量
     private var tweakDirsChecked = 0
+    /// 增量扫描：可跳过的零命中子树（路径 -> 上次 mtime）
+    private var skipRoots: [String: Double] = [:]
+    private var carriedRoots: [String: Double] = [:]
+    /// 本次展开过的目录 -> mtime（用于重算零命中子树）
+    private var visitedMtimes: [String: Double] = [:]
+    private var skippedDirs = 0
+    private var incrementalOn = false
     /// 内存接近上限时提前收工，宁可少几组重复也不让进程被杀
     private(set) var trimmedByMemory = false
 
@@ -153,8 +160,10 @@ final class ScanEngine: @unchecked Sendable {
     private var pausedFlag = false
     private var cancelledFlag = false
 
-    init(config: ScanConfig) {
+    init(config: ScanConfig, skipRoots: [String: Double] = [:]) {
         self.config = config
+        self.skipRoots = skipRoots
+        self.incrementalOn = config.useIncremental && !skipRoots.isEmpty
         for root in config.roots {
             // /var/jb 是软链，canonical 会把它错改成 /private/var/jb；这里先映射到真实越狱根
             var r = root
@@ -274,12 +283,32 @@ final class ScanEngine: @unchecked Sendable {
             seen.insert(realKey)
             if ScanEngine.pruneStatic.contains(realKey.lowercased()) { return }
             if isPrunedPrefork(realKey) { return }
+            if incrementalOn, let old = skipRoots[realKey],
+               let a2 = try? fm.attributesOfItem(atPath: real),
+               let m2 = (a2[.modificationDate] as? Date)?.timeIntervalSince1970,
+               abs(old - m2) < 0.001 {
+                skippedDirs += 1
+                carriedRoots[realKey] = old
+                return
+            }
+            if visitedMtimes.count < 400000 {
+                visitedMtimes[realKey] = (try? fm.attributesOfItem(atPath: real))
+                    .flatMap { ($0[.modificationDate] as? Date)?.timeIntervalSince1970 } ?? 0
+            }
             queue.append(Frame(path: realKey, depth: frame.depth + 1))
             return
         }
         guard ftype == .typeDirectory || ftype == .typeRegular else { return }
 
         if ftype == .typeDirectory {
+            let dirMtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            // 增量扫描：整棵子树上次零命中且 mtime 没动，直接不进（子项增删必改父目录 mtime）
+            if incrementalOn, let old = skipRoots[path], abs(old - dirMtime) < 0.001 {
+                skippedDirs += 1
+                carriedRoots[path] = old
+                return
+            }
+
             // 孤儿容器：App 已卸载但数据容器还在
             if let orphan = orphanContainer(path) {
                 if config.kinds.contains(.orphan) {
@@ -296,6 +325,7 @@ final class ScanEngine: @unchecked Sendable {
                     return
                 }
             }
+            if visitedMtimes.count < 400000 { visitedMtimes[path] = dirMtime }
             queue.append(Frame(path: path, depth: frame.depth + 1))
             return
         }
@@ -909,8 +939,19 @@ final class ScanEngine: @unchecked Sendable {
 
     // MARK: 归组
     private func buildResult() -> ScanResult {
-        ScanResult.make(items: found, dirs: dirsVisited, tweakDirs: tweakDirsChecked)
+        ScanResult.make(items: found, dirs: dirsVisited,
+                        tweakDirs: tweakDirsChecked, skippedDirs: skippedDirs)
     }
+
+    /// 扫描正常收尾后，把「整棵子树零命中」的目录交给调用方落盘
+    func makeCleanRoots() -> [String: Double]? {
+        guard !isCancelledNow else { return nil }
+        return CleanRootCache.build(visited: visitedMtimes,
+                                    found: found.map { $0.path },
+                                    carried: carriedRoots)
+    }
+
+    var skippedSubtreeCount: Int { skippedDirs }
 
     // MARK: 单文件分类
     private func classify(path: String, name: String, size: Int64, mtime: Date) -> ScanItem? {
@@ -1094,6 +1135,39 @@ final class ScanEngine: @unchecked Sendable {
         "/private/var/minis/attachments",
         "/private/var/minis/offloads"
     ]
+
+    /// 删除风险提示：返回 nil 表示常规项；返回文字则在下单前必须让用户看见。
+    /// 这是 1.4.3 那次事故的教训——把 apt 目录、活跃 App 容器当普通垃圾删掉，工具会直接打不开。
+    static func riskNote(_ item: ScanItem) -> String? {
+        let p = virtualJB(canonical(item.path)).lowercased()
+        if p == "/var/lib/apt/lists" || p == "/var/cache/apt/archives"
+            || p.hasSuffix("/var/lib/apt/lists") || p.hasSuffix("/var/cache/apt/archives") {
+            return "apt 目录本身：删了 Sileo / Filza 会闪退"
+        }
+        switch item.kind {
+        case .orphan:
+            let bid = item.displayName.lowercased()
+            let managers = ["sileo", "zebra", "cydia", "installer", "filza", "roothide", "dopamine", "trollstore"]
+            if managers.contains(where: { bid.contains($0) }) {
+                return "\(item.displayName) 是包管理器 / 文件工具的数据容器，删了它本身可能打不开"
+            }
+            // 普通孤儿容器是已卸载 App 的数据，属于本工具的主战场，不当作风险反复骚扰
+            return nil
+        case .zombie, .pluginResidue:
+            return "插件相关文件：删错会让对应插件的设置面板或注入失效"
+        case .appResidue, .sysCache, .appCache:
+            if p.contains("/containers/data/application/") || p.contains("/containers/shared/appgroup/") {
+                return "位于仍然存在的 App 容器内，可能影响正在用的 App"
+            }
+            return nil
+        case .similarPhoto:
+            return "相册原图：删后照片库里会留空位，无法从 App 内撤销以外恢复"
+        case .bigFile:
+            return item.size >= 1024 * 1024 * 1024 ? "超过 1GB 的单个文件，删前请确认路径" : nil
+        default:
+            return nil
+        }
+    }
 
     static func isDeletable(_ item: ScanItem) -> Bool { isDeletable(item.path, kind: item.kind) }
     static func isDeletionProtected(_ item: ScanItem) -> Bool { !isDeletable(item) }

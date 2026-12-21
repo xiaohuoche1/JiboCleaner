@@ -242,6 +242,8 @@ struct ScanConfig {
     var detectDuplicates: Bool = true
     /// 相似图片比对（只在全盘档开启，要读相册缩略图）
     var detectSimilarPhotos: Bool = false
+    /// 增量扫描：上次确认「整棵子树零命中」且 mtime 未变就整块跳过
+    var useIncremental: Bool = true
 
     static var `default`: ScanConfig {
         ScanConfig(roots: ["/"], kinds: Set(ItemKind.allCases), maxDepth: 24,
@@ -268,11 +270,36 @@ struct ScanConfig {
 struct TrashEntry: Codable, Identifiable {
     var id: String { trashed }
     var name: String
+    /// 人能看懂的名字：orphan 是 bundle id，deb 是包名；旧索引用空串，reload 时自动补
+    var label: String = ""
     var original: String
     var trashed: String
     var size: Int64
     var date: Date
     var kind: String
+
+    /// 手写解码：老索引里没有 label 字段，合成解码会整条失败、把回收站记录清零
+    init(name: String, label: String = "", original: String, trashed: String,
+         size: Int64, date: Date, kind: String) {
+        self.name = name
+        self.label = label
+        self.original = original
+        self.trashed = trashed
+        self.size = size
+        self.date = date
+        self.kind = kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        original = try c.decode(String.self, forKey: .original)
+        trashed = try c.decode(String.self, forKey: .trashed)
+        size = try c.decode(Int64.self, forKey: .size)
+        date = try c.decode(Date.self, forKey: .date)
+        kind = try c.decode(String.self, forKey: .kind)
+    }
 }
 
 final class TrashStore {
@@ -293,6 +320,29 @@ final class TrashStore {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .secondsSince1970
         entries = (try? dec.decode([TrashEntry].self, from: d)) ?? []
+        if enrichLabels() { persist() }
+    }
+
+    /// 老版本只存了 UUID，这里从回收站里的容器 metadata 反查 bundle id，
+    /// 让用户知道这堆 UUID 到底是谁的数据。
+    private func enrichLabels() -> Bool {
+        var changed = false
+        for i in entries.indices where entries[i].label.isEmpty {
+            let e = entries[i]
+            var label = e.name
+            if e.kind == ItemKind.orphan.rawValue {
+                let meta = e.trashed + "/.com.apple.mobile_container_manager.metadata.plist"
+                if let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
+                   let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                   let bid = pl["MCMMetadataIdentifier"] as? String, !bid.isEmpty {
+                    label = bid
+                }
+            }
+            if label.isEmpty { label = "未命名项" }
+            entries[i].label = label
+            changed = true
+        }
+        return changed
     }
 
     private func persist() {
@@ -330,6 +380,7 @@ final class TrashStore {
                 }
             }
             moved.append(TrashEntry(name: name.isEmpty ? it.displayName : name,
+                                    label: it.displayName,
                                     original: it.path,
                                     trashed: dest,
                                     size: it.size,
@@ -485,6 +536,8 @@ struct ScanResult {
     var dirs: Int = 0
     /// 插件注入目录检查了几处（0 = 这台机器上没找到插件目录）
     var tweakDirs: Int = 0
+    /// 增量扫描跳过了多少棵未变子树
+    var skippedDirs: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
 
@@ -494,7 +547,8 @@ struct ScanResult {
                      modeTitle: String = "",
                      elapsed: Double = 0,
                      dirs: Int = 0,
-                     tweakDirs: Int = 0) -> ScanResult {
+                     tweakDirs: Int = 0,
+                     skippedDirs: Int = 0) -> ScanResult {
         var r = ScanResult()
         let items = raw.sorted { $0.size > $1.size }
         r.items = items
@@ -505,6 +559,7 @@ struct ScanResult {
         r.elapsed = elapsed
         r.dirs = dirs
         r.tweakDirs = tweakDirs
+        r.skippedDirs = skippedDirs
         var groups: [ItemGroup] = []
         for kind in [ItemKind.ipa, .deb] {
             let list = r.byKind[kind] ?? []
@@ -786,5 +841,142 @@ final class WhitelistStore {
     func remove(_ path: String) {
         paths.removeAll { $0 == path }
         persist()
+    }
+}
+
+// MARK: - 更新内容（每次版本变化首次启动弹一次）
+
+struct ReleaseNote: Identifiable {
+    var id: String { version }
+    let version: String
+    let title: String
+    let items: [String]
+}
+
+enum Changelog {
+    /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
+    static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.0", title: "更安全、更快", items: [
+            "危险项预检：勾到会影响系统工具的条目，底部条会变红并说明后果",
+            "回收站显示真实名字：UUID 换成 bundle id / 包名，旧记录自动补全",
+            "分类占比条：每类左侧细条显示占本次总量的比例",
+            "增量扫描：上次零命中的整棵子树，mtime 未变就整块跳过",
+            "本弹窗：每次更新后首次打开告诉你改了什么"
+        ]),
+        ReleaseNote(version: "1.4.5", title: "换名字换脸", items: [
+            "App 名改为「清道夫」，去掉季伯前缀",
+            "新图标：青绿发光漩涡 + 白色扫帚剪影"
+        ]),
+        ReleaseNote(version: "1.4.4", title: "长按跳 Filza", items: [
+            "任意条目长按可直接在 Filza 打开，失败时复制路径"
+        ]),
+        ReleaseNote(version: "1.4.3", title: "修 apt 事故", items: [
+            "dpkg 缓存改为只删文件，lists / archives / partial 目录永久保留",
+            "每次扫描前后自动补建 apt 目录骨架",
+            "孤儿容器默认不再勾选；已装 App 采集补上 bundle 容器与 LaunchServices"
+        ])
+    ]
+
+    private static let key = "JiboCleanerSeenVersion"
+
+    static var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? all.first?.version ?? "0"
+    }
+
+    static var seenVersion: String {
+        get { UserDefaults.standard.string(forKey: key) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// 从上一次读到的版本之后的所有更新；首次安装只显示当前版本这一条
+    static func pending() -> [ReleaseNote] {
+        let seen = seenVersion
+        guard !seen.isEmpty else {
+            return all.first.map { [$0] } ?? []
+        }
+        if seen == currentVersion { return [] }
+        var out: [ReleaseNote] = []
+        for note in all {
+            if note.version == seen { break }
+            out.append(note)
+        }
+        return out
+    }
+
+    static func markSeen() { seenVersion = currentVersion }
+}
+
+
+// MARK: - 增量扫描缓存（整棵子树零命中 + mtime 未变 => 下次直接跳过）
+struct CleanRootCache: Codable {
+    var version: Int = 1
+    var date: Date = Date()
+    var roots: [String: Double] = [:]
+
+    static let url = URL(fileURLWithPath: "/private/var/mobile/Library/JiboCleaner/cleanroots.json")
+    /// 超过 7 天或一版就作废，避免旧结论长期生效
+    static let ttl: TimeInterval = 7 * 24 * 3600
+
+    static func load() -> [String: Double] {
+        guard let d = try? Data(contentsOf: url) else { return [:] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        guard let c = try? dec.decode(CleanRootCache.self, from: d),
+              c.version == 1,
+              Date().timeIntervalSince(c.date) < ttl else { return [:] }
+        return c.roots
+    }
+
+    static func save(_ roots: [String: Double]) {
+        let c = CleanRootCache(version: 1, date: Date(), roots: roots)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        guard let d = try? enc.encode(c) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? d.write(to: url, options: .atomic)
+    }
+
+    /// 由本次遍历结果算出「整棵子树零命中」的顶层目录
+    /// - visited: 本次真正展开过的目录 -> mtime
+    /// - found: 本次记录到的条目路径
+    /// - carried: 本次被跳过、需要原样延续的旧条目
+    static func build(visited: [String: Double],
+                      found: [String],
+                      carried: [String: Double]) -> [String: Double] {
+        var hitAncestors = Set<String>()
+        for fp in found {
+            var p = fp
+            while true {
+                guard let slash = p.lastIndex(of: "/"), slash > p.startIndex else { break }
+                p = String(p[p.startIndex..<slash])
+                if p.isEmpty { break }
+                if !hitAncestors.insert(p).inserted { break }
+                if hitAncestors.count > 60000 { break }
+            }
+        }
+        var out: [String: Double] = [:]
+        // 按路径长度升序，父目录先入；子目录若父已零命中就不再重复记
+        let zero = visited.filter { !hitAncestors.contains($0.key) }
+            .sorted { $0.key.count < $1.key.count }
+        for (path, mt) in zero {
+            if isUnderAny(path, out) { continue }
+            out[path] = mt
+        }
+        for (path, mt) in carried where !isUnderAny(path, out) {
+            out[path] = mt
+        }
+        return out
+    }
+
+    private static func isUnderAny(_ path: String, _ roots: [String: Double]) -> Bool {
+        guard !roots.isEmpty else { return false }
+        var p = path
+        while let slash = p.lastIndex(of: "/"), slash > p.startIndex {
+            p = String(p[p.startIndex..<slash])
+            if roots[p] != nil { return true }
+            if p == "/" { break }
+        }
+        return false
     }
 }

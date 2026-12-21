@@ -41,6 +41,8 @@ struct ContentView: View {
     @State private var kindActive = false
     @State private var groupActive = false
     @State private var showTrash = false
+    @State private var showWhatsNew = false
+    @State private var whatsNew: [ReleaseNote] = []
 
     var body: some View {
         NavigationView {
@@ -68,6 +70,11 @@ struct ContentView: View {
         .onAppear {
             vm.bindLifecycle()
             vm.refreshTrash()
+            let pending = Changelog.pending()
+            if !pending.isEmpty {
+                whatsNew = pending
+                showWhatsNew = true
+            }
         }
         .sheet(isPresented: $showTrash) {
             TrashView(vm: vm)
@@ -81,11 +88,14 @@ struct ContentView: View {
         .sheet(isPresented: $vm.showEnv) {
             EnvView()
         }
+        .sheet(isPresented: $showWhatsNew) {
+            WhatsNewView(notes: whatsNew) { showWhatsNew = false }
+        }
         .alert("确认删除", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("删除 \(vm.selectedCount) 项", role: .destructive) { vm.deleteSelected() }
         } message: {
-            Text("将永久删除 \(ByteFmt.string(vm.selectedSize)) 的文件。\n\n系统区、越狱核心、dpkg 数据库一律受保护，不参与删除。")
+            Text(vm.deleteConfirmMessage)
         }
     }
 
@@ -215,11 +225,21 @@ struct ContentView: View {
                 )
             }
             .padding(.top, 4)
+            .contextMenu {
+                Button { vm.startFullRescan() } label: {
+                    Label("忽略缓存，完整重扫", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
 
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 miniEntry("清理历史", "chart.bar.xaxis") { vm.reloadHistory(); vm.showHistory = true }
                 miniEntry("保护名单", "shield.lefthalf.filled") { vm.reloadWhitelist(); vm.showWhitelist = true }
                 miniEntry("运行环境", "cpu") { vm.showEnv = true }
+                miniEntry("更新内容", "sparkles") {
+                    whatsNew = Changelog.pending().isEmpty ? Array(Changelog.all.prefix(1)) : Changelog.pending()
+                    showWhatsNew = true
+                }
             }
             .padding(.horizontal, 24)
 
@@ -486,6 +506,7 @@ struct ContentView: View {
         let secs = Int(r.elapsed.rounded())
         let time = secs < 60 ? "\(secs) 秒" : "\(secs / 60) 分 \(secs % 60) 秒"
         var line = "\(r.modeTitle)扫描 · \(time) · 遍历 \(r.dirs) 个目录"
+        if r.skippedDirs > 0 { line += " · 跳过 \(r.skippedDirs) 个未变目录" }
         let residue = r.items(for: .zombie).count + r.items(for: .pluginResidue).count
         if r.tweakDirs > 0 {
             line += " · 插件目录 \(r.tweakDirs) 处，残留 \(residue) 项"
@@ -625,6 +646,9 @@ struct ContentView: View {
                     KindRow(kind: kind,
                             count: list.count,
                             size: vm.result?.size(for: kind) ?? 0,
+                            ratio: (vm.result?.totalSize ?? 0) > 0
+                                ? Double(vm.result?.size(for: kind) ?? 0) / Double(vm.result?.totalSize ?? 1)
+                                : 0,
                             selected: vm.kindFullySelected(kind),
                             toggle: { vm.toggleKind(kind) },
                             open: { openKind(kind) })
@@ -687,7 +711,24 @@ struct ContentView: View {
 
     // MARK: 底部操作条
     private var bottomBar: some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 0) {
+            if let risk = vm.selectedRiskNote {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.danger)
+                        .padding(.top, 1)
+                    Text(risk)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+            }
+
+            HStack(spacing: 12) {
             Button { vm.exportReport() } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 15))
@@ -728,10 +769,12 @@ struct ContentView: View {
 
             Button { showDeleteConfirm = true } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "trash")
+                    Image(systemName: vm.selectedRiskNote == nil ? "trash" : "trash.slash")
                         .font(.system(size: 13))
-                    Text("清理")
+                    Text(vm.selectedRiskNote == nil ? "清理" : "清理（有风险）")
                         .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -744,9 +787,10 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(vm.selectedCount == 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+            }
         .background(.ultraThinMaterial)
     }
 }
@@ -1044,7 +1088,7 @@ struct TrashView: View {
                             ForEach(vm.trashEntries) { e in
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(e.name)
+                                        Text(e.label.isEmpty ? e.name : e.label)
                                             .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(.white)
                                             .lineLimit(1)
@@ -1052,9 +1096,10 @@ struct TrashView: View {
                                             .font(.system(size: 9, design: .monospaced))
                                             .foregroundStyle(Theme.sub)
                                             .lineLimit(1)
-                                        Text(ByteFmt.string(e.size))
+                                        Text("\(ByteFmt.string(e.size)) · \(e.kind)")
                                             .font(.system(size: 10))
                                             .foregroundStyle(Theme.accent)
+                                            .lineLimit(1)
                                     }
                                     Spacer()
                                     VStack(spacing: 8) {
@@ -1093,6 +1138,8 @@ struct KindRow: View {
     let kind: ItemKind
     let count: Int
     let size: Int64
+    /// 占本次扫描总量的比例（0…1），用来画下面那条细占比条
+    var ratio: Double = 0
     let selected: Bool
     let toggle: () -> Void
     let open: () -> Void
@@ -1117,13 +1164,27 @@ struct KindRow: View {
                             .foregroundStyle(Color(hex: kind.tint))
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(kind.rawValue)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white)
-                        Text("\(count) 项")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.sub)
+                        HStack(spacing: 6) {
+                            Text("\(count) 项")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.sub)
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Theme.track)
+                                    Capsule()
+                                        .fill(LinearGradient(colors: [Color(hex: kind.tint), Color(hex: kind.tint).opacity(0.65)],
+                                                             startPoint: .leading, endPoint: .trailing))
+                                        .frame(width: max(3, geo.size.width * CGFloat(min(1, max(0, ratio)))))
+                                }
+                            }
+                            .frame(height: 4)
+                            .frame(maxWidth: 90)
+                        }
                     }
 
                     Spacer()
@@ -1584,5 +1645,94 @@ struct EnvSnapshot {
             return String(bytes: bytes, encoding: .utf8) ?? ""
         }
         return m.isEmpty ? "?" : m
+    }
+}
+
+
+// MARK: - 更新内容弹窗
+struct WhatsNewView: View {
+    let notes: [ReleaseNote]
+    let close: () -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                                Text("更新内容")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Text("v\(Changelog.currentVersion)")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(Theme.textGradient)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Theme.card))
+                            }
+                            Text("每次更新后首次打开会弹一次，也能在首页「更新内容」回看。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.sub)
+                        }
+                        .padding(.top, 18)
+
+                        ForEach(notes) { note in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Text("v\(note.version)")
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(Theme.accent)
+                                    Text(note.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                ForEach(note.items, id: \.self) { line in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Circle()
+                                            .fill(Theme.accent.opacity(0.85))
+                                            .frame(width: 5, height: 5)
+                                            .padding(.top, 6)
+                                        Text(line)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.white.opacity(0.86))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .fill(Theme.card)
+                                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                        .stroke(Theme.line, lineWidth: 1)))
+                        }
+                        Color.clear.frame(height: 8)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                Button {
+                    Changelog.markSeen()
+                    close()
+                } label: {
+                    Text("知道了")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.hGradient))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+            }
+        }
+        .onDisappear { Changelog.markSeen() }
     }
 }
