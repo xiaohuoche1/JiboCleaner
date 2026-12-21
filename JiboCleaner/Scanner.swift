@@ -83,6 +83,40 @@ final class ScanEngine: @unchecked Sendable {
         return out
     }
 
+    /// apt 需要的目录骨架：少了 lists 或 partial，Sileo / Filza / apt 会直接崩或报 .partial 不存在
+    static func aptBaseDirs() -> [String] {
+        var out = ["/var/lib/apt/lists", "/var/cache/apt/archives"]
+        if let jb = jbRoot {
+            out.append(jb + "/var/lib/apt/lists")
+            out.append(jb + "/var/cache/apt/archives")
+        }
+        if FileManager.default.fileExists(atPath: "/var/jb") {
+            out.append("/var/jb/var/lib/apt/lists")
+            out.append("/var/jb/var/cache/apt/archives")
+        }
+        return Array(Set(out))
+    }
+
+    /// 幂等补建：任何清理动作之后都要调一次，保证 apt 环境始终可用
+    @discardableResult
+    static func ensureAptSkeleton() -> Bool {
+        let fm = FileManager.default
+        var ok = true
+        for base in aptBaseDirs() {
+            for d in [base, base + "/partial"] {
+                var isDir: ObjCBool = false
+                if !fm.fileExists(atPath: d, isDirectory: &isDir) {
+                    do { try fm.createDirectory(atPath: d, withIntermediateDirectories: true) }
+                    catch { ok = false; continue }
+                } else if !isDir.boolValue {
+                    continue        // 同名文件占位，别动它
+                }
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d)
+            }
+        }
+        return ok
+    }
+
     static func virtualJB(_ path: String) -> String {
         guard let root = jbRoot, !root.isEmpty, path.hasPrefix(root + "/") else { return path }
         return "/var/jb" + String(path.dropFirst(root.count))
@@ -311,6 +345,8 @@ final class ScanEngine: @unchecked Sendable {
 
     // MARK: 预检：已装 App / 残留插件 / dpkg 缓存
     private func preflight() {
+        // 老版本可能把 lists / archives 整目录删过，这里先补回来，Sileo 才能正常刷新
+        ScanEngine.ensureAptSkeleton()
         loadInstalledApps()
         loadAppResidue()
         loadZombieTweaks()
@@ -319,18 +355,52 @@ final class ScanEngine: @unchecked Sendable {
     }
 
     private func loadInstalledApps() {
+        // 来源一：系统 App 目录与越狱 App 目录
         var dirs = ["/Applications", "/private/var/staged_system_apps", "/var/jb/Applications"]
         if let jb = ScanEngine.jbRoot { dirs.append(jb + "/Applications") }
         for dir in Set(dirs) {
             guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for name in names where name.hasSuffix(".app") {
-                let plist = dir + "/" + name + "/Info.plist"
-                guard let d = try? Data(contentsOf: URL(fileURLWithPath: plist), options: .mappedIfSafe),
-                      let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
-                      let bid = pl["CFBundleIdentifier"] as? String else { continue }
-                installedIDs.insert(bid.lowercased())
+                readBundleID(dir + "/" + name + "/Info.plist")
             }
         }
+
+        // 来源二：所有 App 的 bundle 容器（TrollStore、正常安装、重签的都在这里）。
+        // 少了这一步，TrollStore 装的 Filza / Sileo 会被当成已卸载，数据容器会被判孤儿删掉。
+        var bundleRoots = ["/private/var/containers/Bundle/Application",
+                           "/var/containers/Bundle/Application"]
+        if let jb = ScanEngine.jbRoot {
+            bundleRoots.append(jb + "/var/containers/Bundle/Application")
+        }
+        for root in Set(bundleRoots) {
+            guard let uuids = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for uuid in uuids where !uuid.hasPrefix(".") {
+                let inner = root + "/" + uuid
+                guard let apps = try? fm.contentsOfDirectory(atPath: inner) else { continue }
+                for a in apps where a.hasSuffix(".app") {
+                    readBundleID(inner + "/" + a + "/Info.plist")
+                }
+            }
+        }
+
+        // 来源三：LaunchServices 注册表，系统自己记的已装 App 名单，最权威
+        for map in ["/private/var/mobile/Library/MobileInstallation/LastLaunchServicesMap.plist",
+                    "/var/mobile/Library/MobileInstallation/LastLaunchServicesMap.plist"] {
+            guard let d = try? Data(contentsOf: URL(fileURLWithPath: map), options: .mappedIfSafe),
+                  let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any] else { continue }
+            for bucket in ["Applications", "User"] {
+                if let sec = pl[bucket] as? [String: Any] {
+                    for k in sec.keys { installedIDs.insert(k.lowercased()) }
+                }
+            }
+        }
+    }
+
+    private func readBundleID(_ plist: String) {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: plist), options: .mappedIfSafe),
+              let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+              let bid = pl["CFBundleIdentifier"] as? String else { return }
+        installedIDs.insert(bid.lowercased())
     }
 
     private func loadZombieTweaks() {
@@ -463,24 +533,28 @@ final class ScanEngine: @unchecked Sendable {
     }
 
     private func collectAptCaches() {
-        var dirs = ["/var/cache/apt/archives", "/var/lib/apt/lists",
-                    "/var/jb/var/cache/apt/archives", "/var/jb/var/lib/apt/lists"]
-        if let jb = ScanEngine.jbRoot {
-            dirs.append(jb + "/var/cache/apt/archives")
-            dirs.append(jb + "/var/lib/apt/lists")
-        }
-        for dir in Set(dirs) {
+        // 只列目录里的文件，绝不把 lists / archives 目录本身列为可删项：
+        // 目录一旦被移走，Sileo 启动就崩、下载报 ".partial 不存在"，Filza 读包信息也会闪退。
+        let bases = ScanEngine.aptBaseDirs()
+        for base in bases {
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
-            pruneExtra.insert(ScanEngine.canonical(dir))
-            guard let size = dirSize(dir), size > 0 else { continue }
-            let mtime = ((try? fm.attributesOfItem(atPath: dir))?[.modificationDate] as? Date) ?? Date()
-            record(ScanItem(path: ScanEngine.virtualJB(dir),
-                            size: size,
-                            kind: .apt,
-                            mtime: mtime,
-                            displayName: (dir as NSString).lastPathComponent,
-                            subtitle: "apt 缓存"))
+            guard fm.fileExists(atPath: base, isDirectory: &isDir), isDir.boolValue else { continue }
+            pruneExtra.insert(ScanEngine.canonical(base))
+            guard let names = try? fm.contentsOfDirectory(atPath: base) else { continue }
+            for n in names {
+                if n == "partial" || n == "lock" || n.hasSuffix(".lock") { continue }
+                let full = base + "/" + n
+                guard let attrs = try? fm.attributesOfItem(atPath: full) else { continue }
+                guard (attrs[.type] as? FileAttributeType) == .typeRegular else { continue }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                guard size >= config.minSize else { continue }
+                record(ScanItem(path: ScanEngine.virtualJB(full),
+                                size: size,
+                                kind: .apt,
+                                mtime: (attrs[.modificationDate] as? Date) ?? Date(),
+                                displayName: n,
+                                subtitle: "apt 缓存文件 · 目录骨架会保留"))
+            }
         }
     }
 
@@ -1052,7 +1126,14 @@ final class ScanEngine: @unchecked Sendable {
             let ext = (p as NSString).pathExtension
             return ["jpg", "jpeg", "png", "heic", "heif"].contains(ext)
         case .apt:
-            return p.contains("/var/cache/apt/") || p.contains("/var/lib/apt/lists")
+            // 只允许删 apt 目录里的普通文件；目录骨架、partial、lock 永不参与删除
+            guard p.contains("/var/cache/apt/archives/") || p.contains("/var/lib/apt/lists/") else { return false }
+            if p.contains("/partial") { return false }
+            let last = (p as NSString).lastPathComponent
+            if last == "partial" || last == "lock" || last.hasSuffix(".lock") { return false }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue { return false }
+            return true
         default:
             break
         }

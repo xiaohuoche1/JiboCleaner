@@ -67,7 +67,9 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
     /// 只有能重建、且删了不影响排障的类别默认勾选。ipa / deb / 缓存 / 重复文件默认不勾。
     var defaultSelected: Bool {
         switch self {
-        case .temp, .junk, .empty, .orphan, .zombie, .apt: return true
+        case .temp, .junk, .empty, .zombie, .apt: return true
+        // 孤儿容器一旦误判，删的就是某个 App 的全部数据（甚至 App 本身打不开），一律默认不勾
+        case .orphan: return false
         case .ipa, .deb, .appCache, .sysCache, .log, .dup, .bigFile: return false
         case .appResidue, .similarPhoto: return false
         // 插件残留靠名称推断，可能误判（有的插件 dylib 与 bundle 不同名），一律不默认勾选
@@ -79,10 +81,10 @@ enum ItemKind: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .ipa: return "IPA/TIPA App 安装包，删了要重新找。只列不选。"
         case .deb: return "已装/备用的插件包，删了要从源重下。只列不选。"
-        case .orphan: return "App 已卸载，数据容器还留着，整只删掉即可回收空间。"
+        case .orphan: return "App 已卸载，数据容器还留着。内含 Documents 与偏好，删后该 App 的存档、登录态全部消失；删前请先看容器里的文件名确认不是还在用的 App。"
         case .zombie: return "插件 dylib 已不存在，只剩过滤器 plist 留在 DynamicLibraries 里。"
         case .pluginResidue: return "孤立 dylib（没有滤镜 plist，不会被加载）、残留设置面板、失效设置入口。按名称推断，删前请确认插件确已卸载。"
-        case .apt: return "apt 下载的 deb 缓存与软件源索引，源里随时能重下。"
+        case .apt: return "apt 下载的 deb 缓存与软件源索引。只删文件，lists / archives 目录与 partial 一律保留，Sileo 不会因此打不开。"
         case .appCache: return "App 的 Library/Caches，删了 App 会自己重建。"
         case .sysCache: return "系统与用户缓存目录，重启后重建。"
         case .log: return "日志、崩溃报告 .ips/.crash，删了无法回溯。默认不勾。"
@@ -337,6 +339,10 @@ final class TrashStore {
         }
         entries.append(contentsOf: moved)
         persist()
+        // 只要动过 apt 区域，立刻把目录骨架补回来
+        if moved.contains(where: { $0.kind == ItemKind.apt.rawValue }) {
+            ScanEngine.ensureAptSkeleton()
+        }
         return (moved, failed, bytes)
     }
 

@@ -1458,6 +1458,7 @@ struct WhitelistView: View {
 struct EnvView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var rows: [(String, String)] = []
+    @State private var repairDone = false
 
     var body: some View {
         NavigationView {
@@ -1486,6 +1487,22 @@ struct EnvView: View {
                 }
             }
             .navigationBarTitle("运行环境", displayMode: .inline)
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    ScanEngine.ensureAptSkeleton()
+                    rows = EnvSnapshot.load()
+                    repairDone = true
+                } label: {
+                    Text(repairDone ? "软件源环境已修复" : "修复软件源环境（重建 apt 目录）")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.hGradient))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
             .navigationBarItems(trailing: Button("关闭") { dismiss() }
                                     .foregroundStyle(Theme.accent))
         }

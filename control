@@ -1,6 +1,6 @@
 Package: com.zaka.jibocleaner
 Name: 季伯清道夫
-Version: 1.4.2
+Version: 1.4.3
 Architecture: iphoneos-arm64
 Description: 全盘扫描清理工具（IPA/DEB/缓存/日志/孤儿容器/残留插件/dpkg缓存/重复文件），支持后台续扫
 Maintainer: 季伯腾
