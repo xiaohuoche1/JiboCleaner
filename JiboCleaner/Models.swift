@@ -856,6 +856,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.1", title: "小猫上岗", items: [
+            "首页圆环与「清道夫」标题不再重叠",
+            "扫描时小猫贴着进度环走：扫到哪它走到哪，暂停就停住眨眼",
+            "环内清扫粒子：碎屑被一圈圈吸向圆心"
+        ]),
         ReleaseNote(version: "1.5.0", title: "更安全、更快", items: [
             "危险项预检：勾到会影响系统工具的条目，底部条会变红并说明后果",
             "回收站显示真实名字：UUID 换成 bundle id / 包名，旧记录自动补全",

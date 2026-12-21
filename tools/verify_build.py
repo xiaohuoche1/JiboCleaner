@@ -22,8 +22,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-BUILD_MARKER = b"JIBOCLEANER-1.5.0-FULLDISK-BACKGROUND"
-CAP_MARKER = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish,plugin-residue,report-inapp,big-file,hash-cache,ellekit-dirs,app-residue,similar-photo,whitelist,clean-history,env-panel,trash-fix,restore-all,apt-skeleton,bundle-scan,filza-jump,vortex-icon,rename-qingdaofu,risk-precheck,trash-label,kind-ratio,incremental-scan,whats-new"
+BUILD_MARKER = b"JIBOCLEANER-1.5.1-FULLDISK-BACKGROUND"
+CAP_MARKER = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish,plugin-residue,report-inapp,big-file,hash-cache,ellekit-dirs,app-residue,similar-photo,whitelist,clean-history,env-panel,trash-fix,restore-all,apt-skeleton,bundle-scan,filza-jump,vortex-icon,rename-qingdaofu,risk-precheck,trash-label,kind-ratio,incremental-scan,whats-new,ring-mascot,clean-particles,title-gap"
 
 # 字符串字面量：全盘根 + 关键路径
 REQUIRED_STRINGS = [
@@ -90,7 +90,7 @@ def read_ar(blob: bytes) -> dict:
 
 
 def main() -> None:
-    version = sys.argv[1] if len(sys.argv) > 1 else "1.5.0"
+    version = sys.argv[1] if len(sys.argv) > 1 else "1.5.1"
     ipa = Path(f"JiboCleaner_{version}.ipa")
     tipa = Path(f"JiboCleaner_{version}.tipa")
     deb = Path(f"JiboCleaner_{version}_rootless.deb")

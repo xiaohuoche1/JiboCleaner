@@ -176,7 +176,8 @@ struct ContentView: View {
     // MARK: 空闲态
     private var idleView: some View {
         VStack(spacing: 26) {
-            Spacer()
+            // 留够导航栏高度：圆环不能再顶到 inline 标题上
+            Spacer(minLength: 96)
 
             ZStack {
                 Circle()
@@ -345,6 +346,8 @@ struct ContentView: View {
                 Circle()
                     .fill(Theme.card.opacity(0.55))
                     .padding(20)
+                CleanParticles(diameter: 216, active: !vm.paused)
+
                 VStack(spacing: 4) {
                     Text("\(Int((vm.barFraction * 100).rounded()))%")
                         .font(.system(size: 44, weight: .bold, design: .rounded))
@@ -361,6 +364,10 @@ struct ContentView: View {
                 }
             }
             .frame(width: 216, height: 216)
+            .overlay(RingMascot(fraction: vm.barFraction,
+                                paused: vm.paused,
+                                diameter: 216))
+            .padding(.vertical, 12)
 
             VStack(spacing: 8) {
                 Text(vm.progress.phase)
@@ -388,10 +395,6 @@ struct ContentView: View {
             }
 
             livePills
-
-            MascotStage(fps: 20, busy: true)
-                .frame(height: 84)
-                .padding(.top, -6)
 
             if vm.hasBackgroundTime {
                 Text("后台执行权已持有：离开 App 仍会继续，系统收权时自动暂停")
@@ -1734,5 +1737,86 @@ struct WhatsNewView: View {
             }
         }
         .onDisappear { Changelog.markSeen() }
+    }
+}
+
+// MARK: - 扫描中的环上吉祥物：进度到哪，它就走到哪
+struct RingMascot: View {
+    var fraction: Double
+    var paused: Bool
+    var diameter: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                cat(angle: -90 + 360 * min(1, max(0, fraction)), t: 0, hop: 0, blink: false)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 20)) { ctx in
+                    let t = ctx.date.timeIntervalSince1970
+                    let f = min(1, max(0, fraction))
+                    let blinkPhase = t.truncatingRemainder(dividingBy: 3.4)
+                    cat(angle: -90 + 360 * f,
+                        t: t,
+                        hop: paused ? 0 : max(0, CGFloat(sin(t * 5.2))) * 0.7,
+                        blink: !paused && blinkPhase > 3.24)
+                }
+            }
+        }
+        .frame(width: diameter + 46, height: diameter + 46)
+        .allowsHitTesting(false)
+    }
+
+    private func cat(angle: Double, t: Double, hop: CGFloat, blink: Bool) -> some View {
+        let rad = angle * .pi / 180
+        let r = diameter / 2 + 14
+        let tail = CGFloat(sin(t * 4.6)) * 0.45
+        let broom = CGFloat(sin(t * 5.2 + 0.9)) * 0.35
+        return JiboCat(blink: blink, tail: tail, broom: broom, hop: hop, squash: 1 - 0.05 * hop)
+            .frame(width: 48, height: 48)
+            // 头朝切线方向，像贴着环边跑
+            .rotationEffect(.degrees(angle + 90))
+            .offset(x: CGFloat(cos(rad)) * r, y: CGFloat(sin(rad)) * r)
+            .shadow(color: Theme.accent.opacity(0.35), radius: 6, y: 0)
+    }
+}
+
+// MARK: - 环内清扫粒子：碎屑被吸向圆心
+struct CleanParticles: View {
+    var diameter: CGFloat
+    var active: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion || !active {
+                Color.clear
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 15)) { ctx in
+                    Canvas { gc, size in
+                        let t = ctx.date.timeIntervalSince1970
+                        let cx = size.width / 2, cy = size.height / 2
+                        let outer = size.width / 2 - 12
+                        let inner = outer * 0.56
+                        for i in 0..<14 {
+                            let phase = (t * 0.42 + Double(i) * 0.0714).truncatingRemainder(dividingBy: 1)
+                            let radius = outer - (outer - inner) * CGFloat(phase)
+                            let base = Double(i) * 137.5
+                            let angle = (base + phase * 46) * .pi / 180
+                            let r = radius
+                            let x = cx + CGFloat(cos(angle)) * r
+                            let y = cy + CGFloat(sin(angle)) * r
+                            let alpha = sin(phase * Double.pi) * 0.55
+                            let dot = CGRect(x: x - 1.6, y: y - 1.6, width: 3.2, height: 3.2)
+                            gc.fill(Path(ellipseIn: dot), with: .color(Theme.accent.opacity(alpha)))
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .allowsHitTesting(false)
     }
 }
