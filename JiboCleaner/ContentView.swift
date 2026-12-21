@@ -175,114 +175,117 @@ struct ContentView: View {
 
     // MARK: 空闲态
     private var idleView: some View {
-        VStack(spacing: 26) {
-            // 留够导航栏高度：圆环不能再顶到 inline 标题上
-            Spacer(minLength: 96)
-
-            ZStack {
-                Circle()
-                    .fill(Theme.accent.opacity(0.12))
-                    .frame(width: 132, height: 132)
-                Circle()
-                    .stroke(Theme.accent.opacity(0.35), lineWidth: 1)
-                    .frame(width: 132, height: 132)
-                Image(systemName: "wand.and.stars")
-                    .font(.system(size: 54, weight: .thin))
-                    .foregroundStyle(Theme.textGradient)
-            }
-
-            VStack(spacing: 10) {
-                Text("全盘扫一遍")
-                    .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(.white)
-                Text("ipa、deb、孤儿容器、残留插件、App 卸载残留、\n相似图片、dpkg 缓存、缓存日志、重复文件。")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.sub)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-            }
-
-            HStack(spacing: 8) {
-                chip("全盘权限", "lock.open.fill")
-                chip("可暂停续扫", "pause.circle.fill")
-                chip("多版本识别", "square.stack.3d.up.fill")
-            }
-
-            modePicker
-
-            Button { vm.scan(mode: vm.mode) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("开始扫描")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
-                .frame(maxWidth: 260)
-                .padding(.vertical, 16)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Theme.hGradient)
-                )
-            }
-            .padding(.top, 4)
-            .contextMenu {
-                Button { vm.startFullRescan() } label: {
-                    Label("忽略缓存，完整重扫", systemImage: "arrow.triangle.2.circlepath")
-                }
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
-                                GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                miniEntry("清理历史", "chart.bar.xaxis") { vm.reloadHistory(); vm.showHistory = true }
-                miniEntry("保护名单", "shield.lefthalf.filled") { vm.reloadWhitelist(); vm.showWhitelist = true }
-                miniEntry("运行环境", "cpu") { vm.showEnv = true }
-                miniEntry("更新内容", "sparkles") {
-                    whatsNew = Changelog.pending().isEmpty ? Array(Changelog.all.prefix(1)) : Changelog.pending()
-                    showWhatsNew = true
-                }
-            }
-            .padding(.horizontal, 24)
-
-            if vm.allFreed > 0 {
-                Text("累计已释放 \(ByteFmt.string(vm.allFreed)) · 本周 \(ByteFmt.string(vm.weekFreed))")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.sub)
-            }
-
-            if let err = vm.errorText {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(Theme.danger)
-                    .padding(.horizontal)
-            }
-
-            if !vm.trashEntries.isEmpty {
-                Button { showTrash = true } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "trash.slash")
-                            .font(.system(size: 11))
-                        Text("回收站 \(vm.trashEntries.count) 项 · \(ByteFmt.string(vm.trashBytes))")
-                            .font(.system(size: 11))
+        // 首页内容比一屏高：交给 ScrollView，避免底部的猫被挤出屏幕
+        GeometryReader { geo in
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 18) {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.accent.opacity(0.12))
+                            .frame(width: 118, height: 118)
+                        Circle()
+                            .stroke(Theme.accent.opacity(0.35), lineWidth: 1)
+                            .frame(width: 118, height: 118)
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 48, weight: .thin))
+                            .foregroundStyle(Theme.textGradient)
                     }
-                    .foregroundStyle(Theme.sub)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Theme.card))
-                    .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                    .padding(.top, 14)
+
+                    VStack(spacing: 8) {
+                        Text("全盘扫一遍")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("ipa、deb、孤儿容器、残留插件、App 卸载残留、\n相似图片、dpkg 缓存、缓存日志、重复文件。")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.sub)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+
+                    HStack(spacing: 8) {
+                        chip("全盘权限", "lock.open.fill")
+                        chip("可暂停续扫", "pause.circle.fill")
+                        chip("多版本识别", "square.stack.3d.up.fill")
+                    }
+
+                    modePicker
+
+                    Button { vm.scan(mode: vm.mode) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("开始扫描")
+                                .font(.system(size: 16, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                        .frame(maxWidth: 260)
+                        .padding(.vertical, 15)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Theme.hGradient)
+                        )
+                    }
+                    .padding(.top, 2)
+                    .contextMenu {
+                        Button { vm.startFullRescan() } label: {
+                            Label("忽略缓存，完整重扫", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                        GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        miniEntry("清理历史", "chart.bar.xaxis") { vm.reloadHistory(); vm.showHistory = true }
+                        miniEntry("保护名单", "shield.lefthalf.filled") { vm.reloadWhitelist(); vm.showWhitelist = true }
+                        miniEntry("运行环境", "cpu") { vm.showEnv = true }
+                        miniEntry("更新内容", "sparkles") {
+                            whatsNew = Changelog.pending().isEmpty ? Array(Changelog.all.prefix(1)) : Changelog.pending()
+                            showWhatsNew = true
+                        }
+                    }
+                    .padding(.horizontal, 8)
+
+                    if vm.allFreed > 0 {
+                        Text("累计已释放 \(ByteFmt.string(vm.allFreed)) · 本周 \(ByteFmt.string(vm.weekFreed))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.sub)
+                    }
+
+                    if let err = vm.errorText {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(Theme.danger)
+                            .padding(.horizontal)
+                    }
+
+                    if !vm.trashEntries.isEmpty {
+                        Button { showTrash = true } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "trash.slash")
+                                    .font(.system(size: 11))
+                                Text("回收站 \(vm.trashEntries.count) 项 · \(ByteFmt.string(vm.trashBytes))")
+                                    .font(.system(size: 11))
+                            }
+                            .foregroundStyle(Theme.sub)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Theme.card))
+                            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 底部吉祥物：放在内容流里，不再被挤出屏幕
+                    MascotStage()
+                        .frame(height: 96)
+                        .padding(.top, 2)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: geo.size.height, alignment: .center)
             }
-
-            Spacer(minLength: 8)
-
-            MascotStage()
-                .frame(height: 104)
-                .padding(.bottom, 2)
-
-            Spacer(minLength: 0)
         }
-        .padding()
     }
 
     /// 极速 / 全盘 切换
