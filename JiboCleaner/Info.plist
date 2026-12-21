@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>季伯清道夫</string>
+	<string>清道夫</string>
 	<key>CFBundleExecutable</key>
 	<string>JiboCleaner</string>
 	<key>CFBundleIdentifier</key>

@@ -85,7 +85,7 @@ jobs:
           need JiboCleaner/ScanViewModel.swift 'beginBackgroundTask'
           need JiboCleaner/ContentView.swift 'ringGradient'
           need JiboCleaner/Models.swift 'enum VersionCompare'
-          need JiboCleaner/App.swift 'JIBOCLEANER-1.4.4-FULLDISK-BACKGROUND'
+          need JiboCleaner/App.swift 'JIBOCLEANER-1.4.5-FULLDISK-BACKGROUND'
           need JiboCleaner/Scanner.swift 'TweakInject'
           need JiboCleaner/Scanner.swift 'loadAppResidue'
           need JiboCleaner/Scanner.swift 'dHash64'
@@ -246,7 +246,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add debs
           if git diff --cached --quiet; then echo "源里已是同版本，跳过"; exit 0; fi
-          git commit -m "auto: 季伯清道夫 ${APP_VERSION} (${SCHEME})"
+          git commit -m "auto: 清道夫 ${APP_VERSION} (${SCHEME})"
           git push origin HEAD:main
           echo "已发布到季伯源：debs/$OUTFILE"
 

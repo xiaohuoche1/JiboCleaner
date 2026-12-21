@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""季伯清道夫图标 —— 用 assets/icon 下的两张母图裁出 AppIcon.appiconset 全尺寸。
+"""清道夫图标 —— 用 assets/icon 下的两张母图裁出 AppIcon.appiconset 全尺寸。
 
-母图来源：季伯清道夫插件图标 v1「清扫扇」
+母图来源：清道夫插件图标 v1「清扫扇」
   assets/icon/JiboCleanerIcon-1024.png        完整版
   assets/icon/JiboCleanerIcon@mini-1024.png   微尺寸优化版（≤87px 用这张，细节不糊）
 四角是透明的，iOS 按自己的圆角裁切，所以要先垫一层和图标本体一致的底色，

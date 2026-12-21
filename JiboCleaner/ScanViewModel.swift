@@ -399,7 +399,7 @@ final class ScanViewModel: ObservableObject {
     func exportReport() -> URL? {
         guard let r = result else { return nil }
         var lines: [String] = []
-        lines.append("季伯清道夫 扫描报告")
+        lines.append("清道夫 扫描报告")
         lines.append("生成时间：\(Self.fmt.string(from: Date()))")
         if isCached, let d = cachedAt {
             lines.append("结果来源：缓存（\(Self.fmt.string(from: d))）")

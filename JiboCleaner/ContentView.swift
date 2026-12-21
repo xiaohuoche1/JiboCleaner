@@ -59,7 +59,7 @@ struct ContentView: View {
 
                 hiddenLinks
             }
-            .navigationBarTitle("季伯清道夫", displayMode: .inline)
+            .navigationBarTitle("清道夫", displayMode: .inline)
             .navigationBarItems(leading: homeButton, trailing: trailingButton)
         }
         .navigationViewStyle(.stack)
