@@ -23,6 +23,8 @@ final class ScanViewModel: ObservableObject {
     /// 回收站镜像
     @Published private(set) var trashEntries: [TrashEntry] = []
     @Published private(set) var trashBytes: Int64 = 0
+    /// 索引读坏了（不是真的空），UI 要给出重建入口
+    @Published private(set) var trashBroken = false
     /// 最近一次「移入回收站」的批次，用于撤销
     @Published private(set) var lastBatch: [TrashEntry] = []
     /// 剩余时间文案
@@ -96,6 +98,9 @@ final class ScanViewModel: ObservableObject {
 
     // MARK: 生命周期绑定
     func bindLifecycle() {
+        NotificationCenter.default.addObserver(forName: .jiboTrashUpdated, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshTrash()
+        }
         guard observers.isEmpty else { return }
         let c = NotificationCenter.default
         observers.append(
@@ -377,10 +382,34 @@ final class ScanViewModel: ObservableObject {
             : "约剩 \(Int((remain / 60).rounded())) 分钟"
     }
 
-    func refreshTrash() {
-        TrashStore.shared.reload()
+    /// deep=false 只同步内存索引（不碰磁盘），打开回收站/列表刷新都走这个，避免条目多时卡住
+    func refreshTrash(deep: Bool = false) {
+        if deep { TrashStore.shared.reload() }
         trashEntries = TrashStore.shared.entries
         trashBytes = TrashStore.shared.totalBytes
+        trashBroken = TrashStore.shared.indexState == .broken
+    }
+
+    /// 索引坏了：从回收站目录重建条目
+    func rebuildTrashIndex() {
+        guard !trashBusy else { return }
+        trashBusy = true
+        trashProgress = "正在重建索引"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let n = TrashStore.shared.rebuildFromDisk()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshTrash()
+                self.trashBusy = false
+                self.trashProgress = ""
+                self.toast = n > 0 ? "已从目录重建 \(n) 条记录" : "回收站目录里没有可恢复的文件"
+            }
+        }
+    }
+
+    func openTrash() {
+        showTrash = true
+        refreshTrash(deep: true)
     }
 
     func undoLastDelete() {

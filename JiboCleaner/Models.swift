@@ -317,41 +317,154 @@ final class TrashStore {
 
     init() { reload() }
 
+    /// 索引状态：UI 靠它区分「真的空」和「索引读坏了」
+    enum IndexState { case ok, missing, repaired, broken }
+    private(set) var indexState: IndexState = .ok
+
+    private var labelMarkPath: String { base + "/.labels-v1" }
+
     func reload() {
-        guard let d = try? Data(contentsOf: indexURL) else { entries = []; return }
+        guard let d = try? Data(contentsOf: indexURL) else {
+            entries = []
+            indexState = fm.fileExists(atPath: base) ? .broken : .missing
+            return
+        }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .secondsSince1970
-        entries = (try? dec.decode([TrashEntry].self, from: d)) ?? []
-        if enrichLabels() { persist() }
-    }
 
-    /// 老版本只存了 UUID，这里从回收站里的容器 metadata 反查 bundle id，
-    /// 让用户知道这堆 UUID 到底是谁的数据。
-    private func enrichLabels() -> Bool {
-        var changed = false
-        for i in entries.indices where entries[i].label.isEmpty {
-            let e = entries[i]
-            var label = e.name
-            if e.kind == ItemKind.orphan.rawValue {
-                let meta = e.trashed + "/.com.apple.mobile_container_manager.metadata.plist"
-                if let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
-                   let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
-                   let bid = pl["MCMMetadataIdentifier"] as? String, !bid.isEmpty {
-                    label = bid
+        if let list = try? dec.decode([TrashEntry].self, from: d) {
+            entries = list
+            indexState = .ok
+        } else {
+            // 逐条抢救：以前是一整表 decode，一条旧记录少个字段就整表清零，
+            // 用户看到的就是「回收站空了、也没法恢复」。
+            var recovered: [TrashEntry] = []
+            if let raw = (try? JSONSerialization.jsonObject(with: d)) as? [Any] {
+                for obj in raw {
+                    guard JSONSerialization.isValidJSONObject(obj),
+                          let one = try? JSONSerialization.data(withJSONObject: obj),
+                          let e = try? dec.decode(TrashEntry.self, from: one) else { continue }
+                    recovered.append(e)
                 }
             }
-            if label.isEmpty { label = "未命名项" }
-            entries[i].label = label
-            changed = true
+            entries = recovered.sorted { $0.date > $1.date }
+            indexState = recovered.isEmpty ? .broken : .repaired
         }
-        return changed
+        migrateLabelsOnce()
     }
 
-    private func persist() {
+    /// 老版本只存 UUID：迁移只做一次，纯内存填名字，不再逐条读 plist。
+    /// bundle id 的反查挪到后台，最多 120 条，读完再回主线程合并。
+    private func migrateLabelsOnce() {
+        guard !fm.fileExists(atPath: labelMarkPath) else { return }
+        var pending: [String] = []
+        for i in entries.indices where entries[i].label.isEmpty {
+            entries[i].label = entries[i].name.isEmpty ? "未命名项" : entries[i].name
+            if entries[i].kind == ItemKind.orphan.rawValue { pending.append(entries[i].trashed) }
+        }
+        persist(force: true)
+        try? Data().write(to: URL(fileURLWithPath: labelMarkPath))
+        guard !pending.isEmpty else { return }
+
+        let todo = Array(pending.prefix(120))
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var found: [String: String] = [:]
+            for p in todo {
+                let meta = p + "/.com.apple.mobile_container_manager.metadata.plist"
+                guard let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
+                      let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                      let bid = pl["MCMMetadataIdentifier"] as? String, !bid.isEmpty else { continue }
+                found[p] = bid
+            }
+            guard !found.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self, !self.entries.isEmpty else { return }
+                var changed = false
+                for i in self.entries.indices {
+                    if let bid = found[self.entries[i].trashed] {
+                        self.entries[i].label = bid
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.persist(force: true)
+                    NotificationCenter.default.post(name: .jiboTrashUpdated, object: nil)
+                }
+            }
+        }
+    }
+
+    private func persist(force: Bool = false) {
+        // 防误清：解码失败时 entries 是空的，这时写盘会把磁盘索引真清掉
+        if !force, entries.isEmpty,
+           let d = try? Data(contentsOf: indexURL), d.count > 3 { return }
         try? fm.createDirectory(atPath: base, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .secondsSince1970
         if let d = try? enc.encode(entries) { try? d.write(to: indexURL, options: .atomic) }
+    }
+
+    /// 目录真实占用（索引重建时用，限制条目数避免卡死）
+    static func dirSize(_ path: String, limit: Int = 60000) -> Int64 {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(atPath: path) else { return 0 }
+        var total: Int64 = 0
+        var n = 0
+        for case let rel as String in en {
+            n += 1
+            if n > limit { break }
+            let full = path + "/" + rel
+            if let a = try? fm.attributesOfItem(atPath: full),
+               (a[.type] as? FileAttributeType) == .typeRegular {
+                total += (a[.size] as? NSNumber)?.int64Value ?? 0
+            }
+        }
+        return total
+    }
+
+    /// 索引彻底坏了：拿回收站目录里的真实文件重建条目。
+    /// 原位置信息已丢失，恢复时统一落到文稿区。
+    func rebuildFromDisk() -> Int {
+        var out: [TrashEntry] = []
+        let batches = (try? fm.contentsOfDirectory(atPath: base)) ?? []
+        for batch in batches.sorted() where !batch.hasPrefix(".") {
+            let dir = base + "/" + batch
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
+            for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where !name.hasPrefix(".") {
+                let p = dir + "/" + name
+                var isDir: ObjCBool = false
+                _ = fm.fileExists(atPath: p, isDirectory: &isDir)
+                let attrs = try? fm.attributesOfItem(atPath: p)
+                let size: Int64 = isDir.boolValue
+                    ? TrashStore.dirSize(p)
+                    : ((attrs?[.size] as? NSNumber)?.int64Value ?? 0)
+                let mtime = (attrs?[.modificationDate] as? Date) ?? Date()
+                var kind = "回收站条目"
+                var label = name
+                if isDir.boolValue {
+                    let meta = p + "/.com.apple.mobile_container_manager.metadata.plist"
+                    if let d = try? Data(contentsOf: URL(fileURLWithPath: meta), options: .mappedIfSafe),
+                       let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+                       let bid = pl["MCMMetadataIdentifier"] as? String, !bid.isEmpty {
+                        kind = ItemKind.orphan.rawValue
+                        label = bid
+                    }
+                }
+                out.append(TrashEntry(name: name,
+                                      label: label,
+                                      original: "",
+                                      trashed: p,
+                                      size: size,
+                                      date: mtime,
+                                      kind: kind))
+            }
+        }
+        entries = out.sorted { $0.date > $1.date }
+        indexState = entries.isEmpty ? .missing : .repaired
+        persist(force: true)
+        try? Data().write(to: URL(fileURLWithPath: labelMarkPath))
+        return entries.count
     }
 
     var totalBytes: Int64 { entries.reduce(0) { $0 + $1.size } }
@@ -391,7 +504,7 @@ final class TrashStore {
             bytes += it.size
         }
         entries.append(contentsOf: moved)
-        persist()
+        persist(force: true)
         // 只要动过 apt 区域，立刻把目录骨架补回来
         if moved.contains(where: { $0.kind == ItemKind.apt.rawValue }) {
             ScanEngine.ensureAptSkeleton()
@@ -417,6 +530,20 @@ final class TrashStore {
     func restoreDetailed(_ entry: TrashEntry) -> (ok: Bool, message: String) {
         guard fm.fileExists(atPath: entry.trashed) else {
             return (false, "回收站里已经没有这个文件了，点右侧「移除记录」清掉它")
+        }
+        // 索引重建出来的条目不知道原位置，直接放文稿区
+        if entry.original.isEmpty {
+            let fallback = "/private/var/mobile/Documents/JiboCleaner-恢复"
+            try? fm.createDirectory(atPath: fallback, withIntermediateDirectories: true)
+            let dest = fallback + "/" + ((entry.trashed as NSString).lastPathComponent)
+            if fm.fileExists(atPath: dest) { return (false, "文稿区已有同名项：\(dest)") }
+            do {
+                try fm.moveItem(atPath: entry.trashed, toPath: dest)
+                removeEntry(entry)
+                return (true, "原位置未知，已恢复到 \(dest)")
+            } catch {
+                return (false, "恢复失败：\(Self.reason(error))")
+            }
         }
         let parent = (entry.original as NSString).deletingLastPathComponent
         try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
@@ -449,7 +576,7 @@ final class TrashStore {
 
     private func removeEntry(_ entry: TrashEntry) {
         entries.removeAll { $0.trashed == entry.trashed }
-        persist()
+        persist(force: true)
     }
 
     /// 全部恢复：逐条走 restoreDetailed 的同一套逻辑（含原位置不可写时的降级），
@@ -501,7 +628,7 @@ final class TrashStore {
         let dropped = Set(removedSilently.map { $0.trashed })
         entries.removeAll { dropped.contains($0.trashed) }
         removedSilently = []
-        persist()
+        persist(force: true)
         // 索引里没有条目了，顺手把空目录删掉（失败无所谓）
         if entries.isEmpty { try? fm.removeItem(atPath: base) }
         return (freed, okCount, failed)
@@ -521,7 +648,7 @@ final class TrashStore {
         }
         let keptKeys = Set(keep.map { $0.trashed })
         entries.removeAll { $0.date < cut && !keptKeys.contains($0.trashed) }
-        persist()
+        persist(force: true)
     }
 }
 
@@ -886,6 +1013,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.5", title: "修回收站打不开", items: [
+            "回收站刷新不再在主线程逐条读容器元数据，条目多也不会卡死",
+            "索引里一条旧记录坏掉不再导致整表清零（改为逐条抢救）",
+            "解码失败时不再把磁盘索引覆盖成空，避免记录真丢",
+            "索引实在读不出来时，可「从目录重建回收站」，文件仍能恢复到文稿区"
+        ]),
         ReleaseNote(version: "1.5.4", title: "分组更细、切换更跟手", items: [
             "结果页默认回到「按类型」",
             "类型 / 按 App 切换改成整块矩形接管点击，点到就切，带轻微触感",
@@ -1049,4 +1182,10 @@ struct AppBucket: Identifiable {
         let kinds = Set(items.map { $0.kind }).sorted { $0.rawValue < $1.rawValue }
         return "\(items.count) 项 · \(kinds.prefix(3).map { $0.rawValue }.joined(separator: " / "))"
     }
+}
+
+
+extension Notification.Name {
+    /// 回收站后台补全名字后通知界面刷新
+    static let jiboTrashUpdated = Notification.Name("JiboTrashUpdated")
 }

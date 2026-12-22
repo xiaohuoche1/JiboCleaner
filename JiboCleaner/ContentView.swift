@@ -265,7 +265,7 @@ struct ContentView: View {
                     }
 
                     if !vm.trashEntries.isEmpty {
-                        Button { showTrash = true } label: {
+                        Button { vm.openTrash() } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "trash.slash")
                                     .font(.system(size: 11))
@@ -847,7 +847,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(vm.result == nil)
 
-            Button { showTrash = true; vm.refreshTrash() } label: {
+            Button { vm.openTrash() } label: {
                 Image(systemName: "trash.slash")
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.sub)
@@ -1150,12 +1150,29 @@ struct TrashView: View {
                     VStack(spacing: 12) {
                         if vm.trashEntries.isEmpty {
                             VStack(spacing: 10) {
-                                Image(systemName: "trash.slash")
+                                Image(systemName: vm.trashBroken ? "exclamationmark.triangle" : "trash.slash")
                                     .font(.system(size: 40, weight: .thin))
-                                    .foregroundStyle(Theme.sub)
-                                Text("回收站是空的")
+                                    .foregroundStyle(vm.trashBroken ? Theme.danger : Theme.sub)
+                                Text(vm.trashBroken ? "回收站索引读不出来" : "回收站是空的")
                                     .font(.system(size: 14))
-                                    .foregroundStyle(Theme.sub)
+                                    .foregroundStyle(vm.trashBroken ? Theme.danger : Theme.sub)
+                                if vm.trashBroken {
+                                    Text("文件还在回收站目录里，可以按目录重建记录；原位置信息已丢失，恢复会放到「文稿/JiboCleaner-恢复」。")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.sub)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 30)
+                                    Button { vm.rebuildTrashIndex() } label: {
+                                        Text(vm.trashBusy ? "正在重建…" : "从目录重建回收站")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(Color(red: 0.01, green: 0.06, blue: 0.08))
+                                            .padding(.horizontal, 18)
+                                            .padding(.vertical, 10)
+                                            .background(Capsule().fill(Theme.hGradient))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(vm.trashBusy)
+                                }
                             }
                             .padding(.top, 80)
                         } else {
