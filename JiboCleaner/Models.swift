@@ -1022,6 +1022,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.7", title: "别搬系统缓存根", items: [
+            "Library/Caches、Library/Logs 不再整目录搬进回收站，改为展开后逐项判定",
+            "里面的 com.apple.* 一律不动，避免系统缓存骨架被抽走"
+        ]),
         ReleaseNote(version: "1.5.6", title: "微信锁死", items: [
             "微信（com.tencent.xin）连容器、缓存、AppGroup 一起锁死：不扫、不显示、不可删",
             "锁定是内置硬规则，不走白名单文件，删不掉也改不了",

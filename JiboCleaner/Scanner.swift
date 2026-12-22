@@ -320,6 +320,11 @@ final class ScanEngine: @unchecked Sendable {
                 return
             }
             if ScanEngine.cacheDirNames.contains(name) {
+                // 系统缓存根本身不记录：直接展开，里面的 com.apple.* 由卸载残留过滤掉
+                if ScanEngine.systemCacheRoots.contains(path.lowercased()) {
+                    queue.append(Frame(path: path, depth: frame.depth + 1))
+                    return
+                }
                 if let item = makeCacheItem(path: path, name: name),
                    config.kinds.contains(item.kind), item.size >= config.minSize {
                     record(item)
@@ -1221,6 +1226,15 @@ final class ScanEngine: @unchecked Sendable {
     // MARK: - 微信永久锁定
     /// 微信本体与其容器一律不参与清理，也不在结果里出现。
     /// 判定优先看 bundle id（容器 UUID 已由扫描侧反查），路径关键字只作兜底。
+    /// 系统级缓存/日志根目录：整目录搬走会把全系统 App 的缓存骨架抽掉，
+    /// 系统随后重建，等于白清还添乱。这些路径只展开、逐项判定。
+    static let systemCacheRoots: Set<String> = [
+        "/private/var/mobile/library/caches",
+        "/private/var/root/library/caches",
+        "/private/var/mobile/library/logs",
+        "/private/var/root/library/logs"
+    ]
+
     static let weChatOwners: [String] = [
         "com.tencent.xin",          // 微信
         "com.tencent.xinwechat",    // 部分重签名版本
