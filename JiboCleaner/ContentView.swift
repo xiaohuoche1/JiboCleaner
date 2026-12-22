@@ -44,6 +44,8 @@ struct ContentView: View {
     /// 结果页视图：0 = 按类型，1 = 按 App
     @State private var groupMode = 0
     @State private var bucketShown: AppBucket?
+    /// 回收站改为推入式导航：弹窗机制在这台机器上不可靠，点了没反应
+    @State private var trashActive = false
     @State private var whatsNew: [ReleaseNote] = []
 
     var body: some View {
@@ -82,9 +84,7 @@ struct ContentView: View {
         // 表现为「点了没反应」。统一走单一路由。
         .sheet(isPresented: sheetRoute) {
             Group {
-                if vm.showTrash {
-                    TrashView(vm: vm)
-                } else if vm.showHistory {
+                if vm.showHistory {
                     HistoryView(vm: vm)
                 } else if vm.showWhitelist {
                     WhitelistView(vm: vm)
@@ -111,12 +111,11 @@ struct ContentView: View {
     private var sheetRoute: Binding<Bool> {
         Binding(
             get: {
-                vm.showTrash || vm.showHistory || vm.showWhitelist || vm.showEnv
+                vm.showHistory || vm.showWhitelist || vm.showEnv
                     || bucketShown != nil || showWhatsNew
             },
             set: { open in
                 guard !open else { return }
-                vm.showTrash = false
                 vm.showHistory = false
                 vm.showWhitelist = false
                 vm.showEnv = false
@@ -140,6 +139,11 @@ struct ContentView: View {
                 if let g = goGroup {
                     GroupView(group: g, vm: vm)
                 }
+            } label: { EmptyView() }
+            .hidden()
+
+            NavigationLink(isActive: $trashActive) {
+                TrashView(vm: vm)
             } label: { EmptyView() }
             .hidden()
         }
@@ -286,7 +290,7 @@ struct ContentView: View {
                     }
 
                     if !vm.trashEntries.isEmpty {
-                        Button { vm.openTrash() } label: {
+                        Button { vm.refreshTrash(); trashActive = true } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "trash.slash")
                                     .font(.system(size: 11))
@@ -869,7 +873,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(vm.result == nil)
 
-            Button { vm.openTrash() } label: {
+            Button { vm.refreshTrash(); trashActive = true } label: {
                 Image(systemName: "trash.slash")
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.sub)
@@ -1165,8 +1169,7 @@ struct TrashView: View {
     @Environment(\.presentationMode) private var presentation
 
     var body: some View {
-        NavigationView {
-            ZStack {
+        ZStack {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 12) {
@@ -1272,10 +1275,6 @@ struct TrashView: View {
                 }
             }
             .navigationBarTitle("回收站", displayMode: .inline)
-            .navigationBarItems(trailing: Button("完成") { presentation.wrappedValue.dismiss() }
-                .foregroundStyle(Theme.accent))
-        }
-        .navigationViewStyle(.stack)
         .preferredColorScheme(.dark)
     }
 }
