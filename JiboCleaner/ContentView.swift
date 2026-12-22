@@ -43,7 +43,7 @@ struct ContentView: View {
     @State private var showTrash = false
     @State private var showWhatsNew = false
     /// 结果页视图：0 = 按类型，1 = 按 App
-    @State private var groupMode = 1
+    @State private var groupMode = 0
     @State private var bucketShown: AppBucket?
     @State private var whatsNew: [ReleaseNote] = []
 
@@ -656,28 +656,32 @@ struct ContentView: View {
 
     // MARK: 分组切换
     private var groupSwitch: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             groupTab("按类型", 0)
             groupTab("按 App", 1)
         }
         .padding(4)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 1))
+        .animation(.easeOut(duration: 0.16), value: groupMode)
     }
 
     private func groupTab(_ title: String, _ value: Int) -> some View {
-        Button { groupMode = value } label: {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(groupMode == value ? Color(red: 0.01, green: 0.06, blue: 0.08) : Theme.sub)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(groupMode == value ? AnyShapeStyle(Theme.hGradient) : AnyShapeStyle(Color.clear))
-                )
-        }
-        .buttonStyle(.plain)
+        // 不用 Button：整块矩形直接接管点击，滚动视图里也比 Button 的按压判定更跟手
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(groupMode == value ? Color(red: 0.01, green: 0.06, blue: 0.08) : Theme.sub)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(groupMode == value ? AnyShapeStyle(Theme.hGradient) : AnyShapeStyle(Color.clear))
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard groupMode != value else { return }
+                groupMode = value
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
     }
 
     // MARK: 按 App 分组列表
@@ -712,9 +716,17 @@ struct ContentView: View {
                                 .lineLimit(1)
                         }
                         Spacer()
-                        Text(ByteFmt.string(b.totalSize))
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.sub)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(ByteFmt.string(b.totalSize))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.sub)
+                            let picked = b.items.reduce(Int64(0)) { $0 + (vm.isSelected($1) ? $1.size : 0) }
+                            if picked > 0 {
+                                Text("已选 \(ByteFmt.string(picked))")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10))
                             .foregroundStyle(Theme.sub.opacity(0.6))
@@ -1988,8 +2000,11 @@ struct AppBucketView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text(bucket.owner.isEmpty ? "这些内容找不到归属 App，通常是共享缓存、下载包或系统临时文件"
-                                      : "bundle id：\(bucket.owner)")
+            Text(bucket.owner.isEmpty
+                 ? (bucket.kindLabel.isEmpty
+                    ? "这些内容找不到归属 App，通常是共享缓存、下载包或系统临时文件"
+                    : "不属于任何 App 的\(bucket.kindLabel)，通常来自下载、分享或系统临时文件")
+                 : "bundle id：\(bucket.owner)")
                 .font(.system(size: 10))
                 .foregroundStyle(Theme.sub)
                 .fixedSize(horizontal: false, vertical: true)

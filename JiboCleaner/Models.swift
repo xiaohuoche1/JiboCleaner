@@ -548,8 +548,21 @@ struct ScanResult {
         for it in items {
             map[it.owner, default: []].append(it)
         }
-        var out = map.map { AppBucket(owner: $0.key, items: $0.value) }
-        out = out.filter { $0.items.count >= minCount }
+        var named: [AppBucket] = []
+        var shared: [ScanItem] = []
+        for (owner, list) in map {
+            if owner.isEmpty { shared = list; continue }
+            let b = AppBucket(owner: owner, items: list)
+            if b.items.count >= minCount { named.append(b) }
+        }
+        // 共享组再按类型拆，否则一个「共享 / 未归属」能吃掉几百项，看不出清的是哪类
+        var out = named
+        for kind in ItemKind.allCases {
+            let list = shared.filter { $0.kind == kind }
+            if list.count >= minCount {
+                out.append(AppBucket(owner: "", items: list, kindLabel: kind.rawValue))
+            }
+        }
         return out.sorted { $0.totalSize > $1.totalSize }
     }
     func size(for kind: ItemKind) -> Int64 { items(for: kind).reduce(0) { $0 + $1.size } }
@@ -873,6 +886,12 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.4", title: "分组更细、切换更跟手", items: [
+            "结果页默认回到「按类型」",
+            "类型 / 按 App 切换改成整块矩形接管点击，点到就切，带轻微触感",
+            "「共享 / 未归属」按类型拆开：ipa、deb、缓存各自一行",
+            "按 App 视图每行多显示「已选 X MB」，勾了多少一眼看到"
+        ]),
         ReleaseNote(version: "1.5.3", title: "按 App 看占用", items: [
             "结果页可切「按 App」：把同一 App 的缓存、残留、容器合到一行，按占用排序",
             "容器 UUID 自动反查 bundle id，不再是一堆乱码",
@@ -1017,9 +1036,14 @@ struct CleanRootCache: Codable {
 struct AppBucket: Identifiable {
     let owner: String
     var items: [ScanItem]
-    var id: String { owner }
+    /// 共享组再按类型细分时带上类型名（如「共享 · ipa 安装包」）
+    var kindLabel: String = ""
+    var id: String { owner + "#" + kindLabel }
     var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
-    var title: String { owner.isEmpty ? "共享 / 未归属" : owner }
+    var title: String {
+        if !owner.isEmpty { return owner }
+        return kindLabel.isEmpty ? "共享 / 未归属" : "共享 · \(kindLabel)"
+    }
     /// 显示名：优先取容器里读到的 App 名，没有就用 bundle id 的末段
     var subtitle: String {
         let kinds = Set(items.map { $0.kind }).sorted { $0.rawValue < $1.rawValue }
