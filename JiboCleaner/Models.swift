@@ -1022,6 +1022,10 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.8", title: "回收站点不开的真凶", items: [
+            "根视图上挂了 6 个弹窗，系统只认一个，回收站/历史/白名单全被覆盖",
+            "统一成单一路由后，点回收站立即弹出，一键全部恢复可用"
+        ]),
         ReleaseNote(version: "1.5.7", title: "别搬系统缓存根", items: [
             "Library/Caches、Library/Logs 不再整目录搬进回收站，改为展开后逐项判定",
             "里面的 com.apple.* 一律不动，避免系统缓存骨架被抽走"

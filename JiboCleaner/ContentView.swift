@@ -78,23 +78,26 @@ struct ContentView: View {
                 showWhatsNew = true
             }
         }
-        .sheet(isPresented: $vm.showTrash) {
-            TrashView(vm: vm)
-        }
-        .sheet(isPresented: $vm.showHistory) {
-            HistoryView(vm: vm)
-        }
-        .sheet(isPresented: $vm.showWhitelist) {
-            WhitelistView(vm: vm)
-        }
-        .sheet(isPresented: $vm.showEnv) {
-            EnvView()
-        }
-        .sheet(isPresented: $showWhatsNew) {
-            WhatsNewView(notes: whatsNew) { showWhatsNew = false }
-        }
-        .sheet(item: $bucketShown) { b in
-            AppBucketView(bucket: b, vm: vm)
+        // 同一视图只能可靠挂一个 sheet：多个 .sheet 会互相覆盖，
+        // 表现为「点了没反应」。统一走单一路由。
+        .sheet(isPresented: sheetRoute) {
+            Group {
+                if vm.showTrash {
+                    TrashView(vm: vm)
+                } else if vm.showHistory {
+                    HistoryView(vm: vm)
+                } else if vm.showWhitelist {
+                    WhitelistView(vm: vm)
+                } else if vm.showEnv {
+                    EnvView()
+                } else if let b = bucketShown {
+                    AppBucketView(bucket: b, vm: vm)
+                } else if showWhatsNew {
+                    WhatsNewView(notes: whatsNew) { showWhatsNew = false }
+                } else {
+                    EmptyView()
+                }
+            }
         }
         .alert("确认删除", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
@@ -102,6 +105,25 @@ struct ContentView: View {
         } message: {
             Text(vm.deleteConfirmMessage)
         }
+    }
+
+    /// 所有弹窗共用这一个开关，避免多 sheet 互相覆盖导致「点了没反应」
+    private var sheetRoute: Binding<Bool> {
+        Binding(
+            get: {
+                vm.showTrash || vm.showHistory || vm.showWhitelist || vm.showEnv
+                    || bucketShown != nil || showWhatsNew
+            },
+            set: { open in
+                guard !open else { return }
+                vm.showTrash = false
+                vm.showHistory = false
+                vm.showWhitelist = false
+                vm.showEnv = false
+                bucketShown = nil
+                showWhatsNew = false
+            }
+        )
     }
 
     // MARK: 导航
