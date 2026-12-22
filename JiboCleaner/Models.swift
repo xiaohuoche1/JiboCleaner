@@ -315,7 +315,21 @@ final class TrashStore {
         URL(fileURLWithPath: base, isDirectory: true).appendingPathComponent("index.json")
     }
 
-    init() { reload() }
+    /// 串行队列：索引读写全部回到后台，主线程绝不碰磁盘
+    private let queue = DispatchQueue(label: "jibo.trash.store")
+
+    init() {}
+
+    /// 后台读索引，结果回主线程。条目再多也不会卡住界面
+    func reloadAsync(_ done: @escaping ([TrashEntry], Int64, IndexState) -> Void) {
+        queue.async {
+            self.reload()
+            let e = self.entries
+            let b = self.totalBytes
+            let st = self.indexState
+            DispatchQueue.main.async { done(e, b, st) }
+        }
+    }
 
     /// 索引状态：UI 靠它区分「真的空」和「索引读坏了」
     enum IndexState { case ok, missing, repaired, broken }
@@ -1022,6 +1036,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.9", title: "条目多就崩？换懒加载", items: [
+            "回收站列表改 LazyVStack，只渲染屏幕内的行",
+            "索引读取整个挪到后台串行队列，主线程不再碰磁盘",
+            "每行只留一个按钮，彻底删除/移除记录收进长按菜单"
+        ]),
         ReleaseNote(version: "1.5.8", title: "回收站点不开的真凶", items: [
             "回收站从弹窗改成页面推入：点了必定有反应，不再受弹窗机制影响",
             "其余弹窗收敛成单一路由，不再互相覆盖",

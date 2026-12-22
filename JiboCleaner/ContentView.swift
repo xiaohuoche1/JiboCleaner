@@ -73,7 +73,7 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             vm.bindLifecycle()
-            vm.refreshTrash()
+            vm.loadTrashAsync()
             let pending = Changelog.pending()
             if !pending.isEmpty {
                 whatsNew = pending
@@ -290,7 +290,7 @@ struct ContentView: View {
                     }
 
                     if !vm.trashEntries.isEmpty {
-                        Button { vm.refreshTrash(); trashActive = true } label: {
+                        Button { trashActive = true } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "trash.slash")
                                     .font(.system(size: 11))
@@ -873,7 +873,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(vm.result == nil)
 
-            Button { vm.refreshTrash(); trashActive = true } label: {
+            Button { trashActive = true } label: {
                 Image(systemName: "trash.slash")
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.sub)
@@ -1172,8 +1172,16 @@ struct TrashView: View {
         ZStack {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
-                    VStack(spacing: 12) {
-                        if vm.trashEntries.isEmpty {
+                    LazyVStack(spacing: 12) {
+                        if vm.trashLoading && vm.trashEntries.isEmpty {
+                            VStack(spacing: 10) {
+                                ProgressView().scaleEffect(0.9)
+                                Text("正在读取回收站…")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            .padding(.top, 80)
+                        } else if vm.trashEntries.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: vm.trashBroken ? "exclamationmark.triangle" : "trash.slash")
                                     .font(.system(size: 40, weight: .thin))
@@ -1251,22 +1259,17 @@ struct TrashView: View {
                                             .lineLimit(1)
                                     }
                                     Spacer()
-                                    VStack(spacing: 8) {
-                                        Button("恢复") { vm.restore(e) }
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.accent2)
-                                            .disabled(vm.trashBusy)
-                                        Button("彻底删除") { vm.deleteTrashEntry(e) }
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.danger)
-                                            .disabled(vm.trashBusy)
-                                        Button("移除记录") { vm.dropTrashEntry(e) }
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(Theme.sub)
-                                            .disabled(vm.trashBusy)
-                                    }
+                                    Button("恢复") { vm.restore(e) }
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(vm.trashBusy ? Theme.sub : Theme.accent2)
+                                        .disabled(vm.trashBusy)
                                 }
                                 .padding(12)
+                                .contextMenu {
+                                    Button { vm.restore(e) } label: { Label("恢复", systemImage: "arrow.uturn.backward") }
+                                    Button(role: .destructive) { vm.deleteTrashEntry(e) } label: { Label("彻底删除", systemImage: "trash") }
+                                    Button { vm.dropTrashEntry(e) } label: { Label("移除记录", systemImage: "minus.circle") }
+                                }
                                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
                             }
                         }
@@ -1275,6 +1278,7 @@ struct TrashView: View {
                 }
             }
             .navigationBarTitle("回收站", displayMode: .inline)
+        .onAppear { vm.loadTrashAsync() }
         .preferredColorScheme(.dark)
     }
 }

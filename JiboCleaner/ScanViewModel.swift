@@ -25,6 +25,8 @@ final class ScanViewModel: ObservableObject {
     @Published private(set) var trashBytes: Int64 = 0
     /// 索引读坏了（不是真的空），UI 要给出重建入口
     @Published private(set) var trashBroken = false
+    /// 后台读索引中（回收站页首帧先给壳，不阻塞）
+    @Published private(set) var trashLoading = false
     /// 最近一次「移入回收站」的批次，用于撤销
     @Published private(set) var lastBatch: [TrashEntry] = []
     /// 剩余时间文案
@@ -387,7 +389,7 @@ final class ScanViewModel: ObservableObject {
 
     /// deep=false 只同步内存索引（不碰磁盘），打开回收站/列表刷新都走这个，避免条目多时卡住
     func refreshTrash(deep: Bool = false) {
-        if deep { TrashStore.shared.reload() }
+        // 主线程不再读盘：reload 只在后台做，这里只取内存镜像
         trashEntries = TrashStore.shared.entries
         trashBytes = TrashStore.shared.totalBytes
         trashBroken = TrashStore.shared.indexState == .broken
@@ -410,9 +412,22 @@ final class ScanViewModel: ObservableObject {
         }
     }
 
+    /// 回收站页进入时调用：先出界面，索引在后台读
+    func loadTrashAsync() {
+        guard !trashBusy else { return }
+        trashLoading = true
+        TrashStore.shared.reloadAsync { [weak self] list, bytes, state in
+            guard let self else { return }
+            self.trashEntries = list
+            self.trashBytes = bytes
+            self.trashBroken = (state == .broken)
+            self.trashLoading = false
+        }
+    }
+
     func openTrash() {
         showTrash = true
-        refreshTrash(deep: true)
+        loadTrashAsync()
     }
 
     func undoLastDelete() {
