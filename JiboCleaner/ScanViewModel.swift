@@ -43,6 +43,7 @@ final class ScanViewModel: ObservableObject {
     @Published var showHistory = false
     @Published var showWhitelist = false
     @Published var showEnv = false
+    @Published var showTrash = false
     /// 回收站操作进行中（清空/恢复），用来禁用重复点击并显示进度
     @Published private(set) var trashBusy = false
     @Published private(set) var trashProgress: String = ""
@@ -98,11 +99,13 @@ final class ScanViewModel: ObservableObject {
 
     // MARK: 生命周期绑定
     func bindLifecycle() {
-        NotificationCenter.default.addObserver(forName: .jiboTrashUpdated, object: nil, queue: .main) { [weak self] _ in
-            self?.refreshTrash()
-        }
         guard observers.isEmpty else { return }
         let c = NotificationCenter.default
+        observers.append(
+            c.addObserver(forName: .jiboTrashUpdated, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshTrash() }
+            }
+        )
         observers.append(
             c.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.handleForeground() }

@@ -40,7 +40,6 @@ struct ContentView: View {
     @State private var goGroup: ItemGroup?
     @State private var kindActive = false
     @State private var groupActive = false
-    @State private var showTrash = false
     @State private var showWhatsNew = false
     /// 结果页视图：0 = 按类型，1 = 按 App
     @State private var groupMode = 0
@@ -79,7 +78,7 @@ struct ContentView: View {
                 showWhatsNew = true
             }
         }
-        .sheet(isPresented: $showTrash) {
+        .sheet(isPresented: $vm.showTrash) {
             TrashView(vm: vm)
         }
         .sheet(isPresented: $vm.showHistory) {
