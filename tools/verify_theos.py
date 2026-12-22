@@ -31,8 +31,8 @@ import sys
 import tarfile
 from pathlib import Path
 
-MARKER = b"JIBOCLEANER-1.5.5-FULLDISK-BACKGROUND"
-CAP = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish,plugin-residue,report-inapp,big-file,hash-cache,ellekit-dirs,app-residue,similar-photo,whitelist,clean-history,env-panel,trash-fix,restore-all,apt-skeleton,bundle-scan,filza-jump,vortex-icon,rename-qingdaofu,risk-precheck,trash-label,kind-ratio,incremental-scan,whats-new,ring-mascot,clean-particles,title-gap,idle-scroll,app-group-view,shared-split,tab-tap,per-app-picked,trash-index-guard,trash-rebuild"
+MARKER = b"JIBOCLEANER-1.5.6-FULLDISK-BACKGROUND"
+CAP = b"CAP:full-disk,background-resume,pause-resume,protected-paths,symlink-follow,orphan-container,zombie-tweak,apt-cache,dup-files,deep-ocean-ui,mem-guard,stream-dup,mascot-ambient,scan-mode,trash-undo,eta,home-button,scan-meta,mascot-busy,result-cache,export-report,auto-publish,plugin-residue,report-inapp,big-file,hash-cache,ellekit-dirs,app-residue,similar-photo,whitelist,clean-history,env-panel,trash-fix,restore-all,apt-skeleton,bundle-scan,filza-jump,vortex-icon,rename-qingdaofu,risk-precheck,trash-label,kind-ratio,incremental-scan,whats-new,ring-mascot,clean-particles,title-gap,idle-scroll,app-group-view,shared-split,tab-tap,per-app-picked,trash-index-guard,trash-rebuild,wechat-lock"
 SYMBOLS = [b"beginBackgroundTask", b"endBackgroundTask", b"ForegroundNotification", b"BackgroundNotification"]
 FORBIDDEN = [b"shouldDescend", b"isSafePackagePath", b"canonicalMobilePath"]
 APP = "Applications/JiboCleaner.app/"

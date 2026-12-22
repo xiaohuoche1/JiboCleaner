@@ -1218,11 +1218,38 @@ final class ScanEngine: @unchecked Sendable {
     static func isDeletable(_ item: ScanItem) -> Bool { isDeletable(item.path, kind: item.kind) }
     static func isDeletionProtected(_ item: ScanItem) -> Bool { !isDeletable(item) }
 
+    // MARK: - 微信永久锁定
+    /// 微信本体与其容器一律不参与清理，也不在结果里出现。
+    /// 判定优先看 bundle id（容器 UUID 已由扫描侧反查），路径关键字只作兜底。
+    static let weChatOwners: [String] = [
+        "com.tencent.xin",          // 微信
+        "com.tencent.xinwechat",    // 部分重签名版本
+        "com.tencent.xin.enterprise",
+        "com.tencent.wechat"
+    ]
+
+    static func isWeChat(path: String, owner: String) -> Bool {
+        let o = owner.lowercased().trimmingCharacters(in: .whitespaces)
+        if !o.isEmpty, weChatOwners.contains(where: { o == $0 || o.hasPrefix($0 + ".") }) { return true }
+        let p = path.lowercased()
+        if weChatOwners.contains(where: { p.contains("/" + $0) }) || p.contains("com.tencent.xin") { return true }
+        if p.hasSuffix("/wechat.app") || p.contains("/wechat.app/") { return true }
+        if p.contains("/tencent/xin") || p.contains("/tencent.xin/") { return true }
+        return false
+    }
+
+    static func isWeChat(_ item: ScanItem) -> Bool {
+        let owner = item.owner.isEmpty ? item.displayName : item.owner
+        return isWeChat(path: item.path, owner: owner)
+    }
+
     static func isDeletable(_ path: String, kind: ItemKind) -> Bool {
         let p = virtualJB(canonical(path)).lowercased()
         if p.isEmpty || p == "/" { return false }
         if p.contains("/../") || p.hasSuffix("/..") { return false }
         if p.contains("/./") || p.hasSuffix("/.") { return false }
+        // 微信锁死：不管什么类型，路径命中就一律不可删
+        if isWeChat(path: path, owner: "") { return false }
 
         switch kind {
         case .ipa, .deb:

@@ -667,6 +667,8 @@ struct ScanResult {
     var tweakDirs: Int = 0
     /// 增量扫描跳过了多少棵未变子树
     var skippedDirs: Int = 0
+    /// 因「微信锁死」被挡下的条目数（只计数，不进结果）
+    var lockedCount: Int = 0
     func items(for kind: ItemKind) -> [ScanItem] { byKind[kind] ?? [] }
 
     /// 按归属 App 聚合（App 分组视图用）
@@ -703,7 +705,13 @@ struct ScanResult {
                      tweakDirs: Int = 0,
                      skippedDirs: Int = 0) -> ScanResult {
         var r = ScanResult()
-        let items = raw.sorted { $0.size > $1.size }
+        // 微信永久锁死：在这里统一剔除，新扫描、缓存回填、都走同一条路
+        var locked = 0
+        let cleaned = raw.filter { it in
+            if ScanEngine.isWeChat(it) { locked += 1; return false }
+            return true
+        }
+        let items = cleaned.sorted { $0.size > $1.size }
         r.items = items
         r.byKind = Dictionary(grouping: items, by: { $0.kind })
         r.totalSize = items.reduce(Int64(0)) { $0 + $1.size }
@@ -713,6 +721,7 @@ struct ScanResult {
         r.dirs = dirs
         r.tweakDirs = tweakDirs
         r.skippedDirs = skippedDirs
+        r.lockedCount = locked
         var groups: [ItemGroup] = []
         for kind in [ItemKind.ipa, .deb] {
             let list = r.byKind[kind] ?? []
@@ -1013,6 +1022,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.5.6", title: "微信锁死", items: [
+            "微信（com.tencent.xin）连容器、缓存、AppGroup 一起锁死：不扫、不显示、不可删",
+            "锁定是内置硬规则，不走白名单文件，删不掉也改不了",
+            "结果页会写「微信锁定 N 项」，让你知道挡下了多少"
+        ]),
         ReleaseNote(version: "1.5.5", title: "修回收站打不开", items: [
             "回收站刷新不再在主线程逐条读容器元数据，条目多也不会卡死",
             "索引里一条旧记录坏掉不再导致整表清零（改为逐条抢救）",
