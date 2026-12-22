@@ -562,8 +562,30 @@ final class TrashStore {
         let parent = (entry.original as NSString).deletingLastPathComponent
         try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
 
+        // 原位置已存在同名项：微信这类 App 会把被搬走的库重建一份小的，
+        // 以前直接拒绝覆盖，用户就永远恢复不了老数据。
+        // 对「普通文件」改为先备份再覆盖；目录仍然拒绝，避免整个容器被顶掉。
         if fm.fileExists(atPath: entry.original) {
-            return (false, "原位置已存在同名项，未覆盖（\(entry.original)）")
+            var isDir: ObjCBool = false
+            _ = fm.fileExists(atPath: entry.original, isDirectory: &isDir)
+            if isDir.boolValue {
+                return (false, "原位置是同名目录，为安全起见不覆盖（\(entry.original)）")
+            }
+            let bak = entry.original + ".jibo-bak-" + String(Int(Date().timeIntervalSince1970))
+            do {
+                try fm.moveItem(atPath: entry.original, toPath: bak)
+            } catch {
+                return (false, "原位置已有同名文件且备份失败，请先退出占用的 App：\(Self.reason(error))")
+            }
+            do {
+                try fm.moveItem(atPath: entry.trashed, toPath: entry.original)
+                removeEntry(entry)
+                let bakName = (bak as NSString).lastPathComponent
+                return (true, "已覆盖恢复，新文件备份为 \(bakName)")
+            } catch {
+                try? fm.moveItem(atPath: bak, toPath: entry.original)
+                return (false, "覆盖失败，已回滚：\(Self.reason(error))")
+            }
         }
         do {
             try fm.moveItem(atPath: entry.trashed, toPath: entry.original)
@@ -1036,6 +1058,11 @@ struct ReleaseNote: Identifiable {
 enum Changelog {
     /// 顺序必须从新到旧，弹窗按这个顺序取到上次读过的版本为止
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "1.6.0", title: "原位置有同名文件也能恢复", items: [
+            "微信这类 App 会把被搬走的库重建一份小的，旧逻辑遇到同名直接拒绝",
+            "现在改为先把现有的改名备份，再把回收站里的老文件放回去",
+            "目录型条目仍然不覆盖，避免整个容器被顶掉"
+        ]),
         ReleaseNote(version: "1.5.9", title: "条目多就崩？换懒加载", items: [
             "回收站列表改 LazyVStack，只渲染屏幕内的行",
             "索引读取整个挪到后台串行队列，主线程不再碰磁盘",
